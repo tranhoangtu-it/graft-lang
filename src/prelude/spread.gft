@@ -130,7 +130,9 @@ fn __show_each(s: i64, start: i64, width: i64, digits: i64, side: i64, fill: i64
                 i += 1;
             }
             let word = text[from..i];
-            out = __add(out, __word(word));
+            // A truth value is cut as a text is.
+            let is_cut = (word == "true" || word == "false") && digits >= 0 && digits < len(word);
+            out = __add(out, __word(word[..if is_cut { digits } else { len(word) }]));
             if word == "true" || word == "false" {
                 // Zeros are for numbers.
                 let is_free = side < 0 || side == 2;
@@ -162,7 +164,8 @@ fn __show_start(out: i64, t: i64, count: i64) -> i64 {
 }
 
 // `{:e}` of the number that is written in `t` with the fewest digits: `1234.5` is `1.2345e3`.
-fn __show_exponent(out: i64, t: i64) -> i64 {
+// `letter` is the `e` or the `E` before the power.
+fn __show_exponent(out: i64, t: i64, letter: i64) -> i64 {
     // The text stays with whoever made it.
     let text: string = __own(__clone_text(t));
     if contains(text, 'N') || contains(text, 'i') {
@@ -196,13 +199,114 @@ fn __show_exponent(out: i64, t: i64) -> i64 {
     }
     let mut s = if is_negative { __add_byte(out, '-') } else { out };
     if digits.is_empty() {
-        return __add(s, __word("0e0"));
+        return __add_byte(__add_byte(__add_byte(s, '0'), letter), '0');
     }
     s = __add_byte(s, digits[0]);
     if len(digits) > 1 {
         s = __add(__add_byte(s, '.'), __word(digits[1..]));
     }
-    __show_int(__add_byte(s, 'e'), point - 1 + to_i64(power))
+    __show_int(__add_byte(s, letter), point - 1 + to_i64(power))
+}
+
+// Which power of ten the first digit of a number stands for: 3 in `1234.5`, -2 in `0.012`.
+fn __power_of_ten(text: &string) -> i64 {
+    let (number, power) = split_once(text, "e").unwrap_or((clone(text), "0"));
+    let mut point = 0;
+    let mut has_point = false;
+    let mut has_digit = false;
+    for c in number.bytes() {
+        if c == '.' {
+            has_point = true;
+        } else if c != '-' {
+            // Zeros before the first digit only move the point.
+            let is_first = !has_digit && c == '0';
+            has_digit = has_digit || c != '0';
+            if !has_point && !is_first {
+                point += 1;
+            } else if has_point && is_first {
+                point -= 1;
+            }
+        }
+    }
+    point - 1 + to_i64(power)
+}
+
+// The digits of a number from the first one that is not zero.
+fn __digits_of(number: &string) -> vec<i64> {
+    let mut all: vec<i64> = [];
+    for i in 0..len(number) {
+        if number[i] != '.' && (number[i] != '0' || len(all) > 0) {
+            push(&mut all, number[i] - '0');
+        }
+    }
+    all
+}
+
+// `{:.2e}` of a number with a point: its first digit, `places` more and the power of ten. `t`
+// is the number written with the fewest digits, which says about where the first digit stands.
+// The digits are those of the number itself, rounded once.
+fn __show_exponent_places(out: i64, t: i64, x: f64, places: i64, letter: i64) -> i64 {
+    // The text stays with whoever made it.
+    let text: string = __own(__clone_text(t));
+    if contains(text, 'N') || contains(text, 'i') {
+        return __add(out, __word(text));
+    }
+    let size = if x < 0.0 { 0.0 - x } else { x };
+    let keep = places + 1;
+    let mut power = 0;
+    let mut all: vec<i64> = [];
+    if size > 0.0 {
+        power = __power_of_ten(text);
+    }
+    if power > 0 {
+        // All of its digits: a number of this size has fewer than 60 after the point.
+        let whole: string = __own(__show_fixed(__word(""), size, 60));
+        power = index_of(whole, ".").unwrap_or(len(whole)) - 1;
+        all = __digits_of(whole);
+        if keep < len(all) {
+            // What lies in the middle goes to the even one.
+            let is_half = all[keep] == 5 && all[keep + 1..].all(|d| d == 0);
+            let is_more = all[keep] >= 5 && !(is_half && all[keep - 1] % 2 == 0);
+            truncate(&mut all, keep);
+            let mut i = keep - 1;
+            while is_more && i >= 0 && all[i] == 9 {
+                all[i] = 0;
+                i -= 1;
+            }
+            if is_more && i >= 0 {
+                all[i] += 1;
+            } else if is_more {
+                all[0] = 1;
+                power += 1;
+            }
+        }
+    } else if size > 0.0 {
+        let mut shown: string = __own(__show_fixed(__word(""), size, places - power));
+        all = __digits_of(shown);
+        // The fewest digits may be those of the next power: `1e-7` is a little less than that.
+        if len(all) < keep {
+            power -= 1;
+            shown = __own(__show_fixed(__word(""), size, places - power));
+            all = __digits_of(shown);
+        }
+        // Rounded up to the next power, it ends in one zero more.
+        if len(all) > keep {
+            power += 1;
+            truncate(&mut all, keep);
+        }
+    }
+    while len(all) < keep {
+        push(&mut all, 0);
+    }
+    let mut s = if text.starts_with("-") { __add_byte(out, '-') } else { out };
+    s = __add_byte(s, '0' + all[0]);
+    if places > 0 {
+        s = __add_byte(s, '.');
+        for i in 1..keep {
+            s = __add_byte(s, '0' + all[i]);
+        }
+    }
+    __show_int(__add_byte(s, letter), power)
 }
 
 // A number in digits with `digits` of them after the point. What lies in the middle goes to

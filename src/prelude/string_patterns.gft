@@ -1,0 +1,318 @@
+// What the functions of `string` do when what they look for is no text: `_where` takes a
+// function that says of a character whether it is meant, `_any` a list of characters of which
+// each one is. They are called by the name without that ending; the argument says which.
+
+// ---- where it stands ----------------------------------------------------------
+
+// The character that starts at the byte `at`, and where the next one starts.
+fn __char_at(s: &string, at: i64) -> (char, i64) {
+    let c = __decode(__word(s) + 8 + at, len(s) - at);
+    let code = c & 0xFFFFFFFF;
+    (__own(if code == __NONE { 0xFFFD } else { code }), at + (c >> 32))
+}
+
+// Where the last character of a text that is not empty starts.
+fn __last_start(s: &string) -> i64 {
+    let mut at = len(s) - 1;
+    while at > 0 && s[at] & 192 == 128 {
+        at -= 1;
+    }
+    at
+}
+
+// From where to where the characters stand that `is` says so of.
+fn __spots_where(s: &string, is: fn(char) -> bool) -> vec<(i64, i64)> {
+    let mut out: vec<(i64, i64)> = [];
+    let mut at = 0;
+    while at < len(s) {
+        let (c, next) = __char_at(s, at);
+        if is(c) {
+            out.push((at, next));
+        }
+        at = next;
+    }
+    out
+}
+
+// The same from the end.
+fn __spots_back_where(s: &string, is: fn(char) -> bool) -> vec<(i64, i64)> {
+    let mut out = __spots_where(s, is);
+    out.reverse();
+    out
+}
+
+// From where to where `part` stands, one after the other. An empty text stands before
+// every character and after the last one.
+fn __spots(s: &string, part: &string) -> vec<(i64, i64)> {
+    let mut out: vec<(i64, i64)> = [];
+    let n = len(part);
+    let mut from = 0;
+    loop {
+        let at = __find_part(s, part, from);
+        if at < 0 {
+            return out;
+        }
+        out.push((at, at + n));
+        from = at + n;
+        if n == 0 {
+            from += 1;
+            while from < len(s) && s[from] & 192 == 128 {
+                from += 1;
+            }
+        }
+    }
+}
+
+// The same looked for from the end, which finds other places where `part` overlaps itself.
+fn __spots_back(s: &string, part: &string) -> vec<(i64, i64)> {
+    let n = len(part);
+    if n == 0 {
+        let mut all = __spots(s, part);
+        all.reverse();
+        return all;
+    }
+    let mut out: vec<(i64, i64)> = [];
+    let base = __word(s) + 8;
+    let wanted = __word(part) + 8;
+    let first = __peek8(wanted);
+    let mut at = len(s) - n;
+    while at >= 0 {
+        if __peek8(base + at) == first && __same_bytes(base + at, wanted, n) {
+            out.push((at, at + n));
+            at -= n;
+        } else {
+            at -= 1;
+        }
+    }
+    out
+}
+
+// ---- what is made of the places -------------------------------------------------
+
+// The parts of a text between places that follow each other.
+fn __between_spots(s: &string, spots: &[(i64, i64)]) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    for (start, end) in spots {
+        out.push(__part(s, from, start));
+        from = end;
+    }
+    out.push(__part(s, from, len(s)));
+    out
+}
+
+// The same from the last part on, for places that go back from the end.
+fn __before_spots(s: &string, spots: &[(i64, i64)]) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut to = len(s);
+    for (start, end) in spots {
+        out.push(__part(s, end, to));
+        to = start;
+    }
+    out.push(__part(s, 0, to));
+    out
+}
+
+// The parts, each with what ended it. Nothing after the last place is no part.
+fn __through_spots(s: &string, spots: &[(i64, i64)]) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    for (_, end) in spots {
+        out.push(__part(s, from, end));
+        from = end;
+    }
+    if from < len(s) {
+        out.push(__part(s, from, len(s)));
+    }
+    out
+}
+
+// What stands at the places, each after where it starts.
+fn __at_spots(s: &string, spots: &[(i64, i64)]) -> vec<(usize, string)> {
+    let mut out: vec<(usize, string)> = [];
+    for (start, end) in spots {
+        out.push((start, __part(s, start, end)));
+    }
+    out
+}
+
+// The text with `new` at the places.
+fn __replace_spots(s: &string, spots: &[(i64, i64)], new: &string) -> string {
+    let mut out = __word("");
+    let mut from = 0;
+    for (start, end) in spots {
+        out = __add_bytes(out, __word(s) + 8 + from, start - from);
+        out = __add(out, __word(new));
+        from = end;
+    }
+    __own(__add_bytes(out, __word(s) + 8 + from, len(s) - from))
+}
+
+// What stands before and after a place, if there is one.
+fn __around_spot(s: &string, spot: option<(i64, i64)>) -> option<(string, string)> {
+    match spot {
+        some((start, end)) => some((__part(s, 0, start), __part(s, end, len(s)))),
+        none => none,
+    }
+}
+
+// ---- a text, looked for from the end ----------------------------------------------
+
+// Like `rsplit`, without an empty part at the end of the text, which comes first.
+fn rsplit_terminator(s: &string, at: &string) -> vec<string> {
+    let mut parts = __before_spots(s, __spots_back(s, at));
+    if parts.first() == some("") {
+        parts.remove(0);
+    }
+    parts
+}
+
+fn rmatches(s: &string, part: &string) -> vec<string> {
+    [clone(part); len(__spots_back(s, part))]
+}
+
+fn rmatch_indices(s: &string, part: &string) -> vec<(usize, string)> {
+    __at_spots(s, __spots_back(s, part))
+}
+
+// ---- by a function ----------------------------------------------------------------
+
+fn split_inclusive_where(s: &string, at: fn(char) -> bool) -> vec<string> {
+    __through_spots(s, __spots_where(s, at))
+}
+
+fn split_terminator_where(s: &string, at: fn(char) -> bool) -> vec<string> {
+    let mut parts = split_where(s, at);
+    if parts.last() == some("") {
+        parts.pop();
+    }
+    parts
+}
+
+fn rsplit_where(s: &string, at: fn(char) -> bool) -> vec<string> {
+    let mut parts = split_where(s, at);
+    parts.reverse();
+    parts
+}
+
+fn rsplit_terminator_where(s: &string, at: fn(char) -> bool) -> vec<string> {
+    let mut parts = split_terminator_where(s, at);
+    parts.reverse();
+    parts
+}
+
+fn rsplitn_where(s: &string, count: i64, at: fn(char) -> bool) -> vec<string> {
+    if count < 1 {
+        return [];
+    }
+    __before_spots(s, __spots_back_where(s, at).take(count - 1))
+}
+
+fn rsplit_once_where(s: &string, at: fn(char) -> bool) -> option<(string, string)> {
+    __around_spot(s, __spots_where(s, at).last())
+}
+
+fn match_indices_where(s: &string, is: fn(char) -> bool) -> vec<(usize, string)> {
+    __at_spots(s, __spots_where(s, is))
+}
+
+fn rmatches_where(s: &string, is: fn(char) -> bool) -> vec<string> {
+    let mut found = matches_where(s, is);
+    found.reverse();
+    found
+}
+
+fn rmatch_indices_where(s: &string, is: fn(char) -> bool) -> vec<(usize, string)> {
+    __at_spots(s, __spots_back_where(s, is))
+}
+
+fn replacen_where(s: &string, is: fn(char) -> bool, new: &string, count: i64) -> string {
+    __replace_spots(s, __spots_where(s, is).take(count), new)
+}
+
+fn strip_prefix_where(s: &string, is: fn(char) -> bool) -> option<string> {
+    if len(s) == 0 {
+        return none;
+    }
+    let (c, next) = __char_at(s, 0);
+    if is(c) { some(__part(s, next, len(s))) } else { none }
+}
+
+fn strip_suffix_where(s: &string, is: fn(char) -> bool) -> option<string> {
+    if len(s) == 0 {
+        return none;
+    }
+    let last = __last_start(s);
+    let (c, _) = __char_at(s, last);
+    if is(c) { some(__part(s, 0, last)) } else { none }
+}
+
+// ---- by a list of characters ----------------------------------------------------------
+
+fn rfind_any(s: &string, any: &[char]) -> option<usize> {
+    rfind_where(s, |c| any.contains(c))
+}
+
+fn count_any(s: &string, any: &[char]) -> usize {
+    count_where(s, |c| any.contains(c))
+}
+
+fn split_once_any(s: &string, any: &[char]) -> option<(string, string)> {
+    split_once_where(s, |c| any.contains(c))
+}
+
+fn rsplit_once_any(s: &string, any: &[char]) -> option<(string, string)> {
+    rsplit_once_where(s, |c| any.contains(c))
+}
+
+fn splitn_any(s: &string, count: i64, any: &[char]) -> vec<string> {
+    splitn_where(s, count, |c| any.contains(c))
+}
+
+fn rsplitn_any(s: &string, count: i64, any: &[char]) -> vec<string> {
+    rsplitn_where(s, count, |c| any.contains(c))
+}
+
+fn split_inclusive_any(s: &string, any: &[char]) -> vec<string> {
+    split_inclusive_where(s, |c| any.contains(c))
+}
+
+fn split_terminator_any(s: &string, any: &[char]) -> vec<string> {
+    split_terminator_where(s, |c| any.contains(c))
+}
+
+fn rsplit_any(s: &string, any: &[char]) -> vec<string> {
+    rsplit_where(s, |c| any.contains(c))
+}
+
+fn rsplit_terminator_any(s: &string, any: &[char]) -> vec<string> {
+    rsplit_terminator_where(s, |c| any.contains(c))
+}
+
+fn matches_any(s: &string, any: &[char]) -> vec<string> {
+    matches_where(s, |c| any.contains(c))
+}
+
+fn rmatches_any(s: &string, any: &[char]) -> vec<string> {
+    rmatches_where(s, |c| any.contains(c))
+}
+
+fn match_indices_any(s: &string, any: &[char]) -> vec<(usize, string)> {
+    match_indices_where(s, |c| any.contains(c))
+}
+
+fn rmatch_indices_any(s: &string, any: &[char]) -> vec<(usize, string)> {
+    rmatch_indices_where(s, |c| any.contains(c))
+}
+
+fn replacen_any(s: &string, any: &[char], new: &string, count: i64) -> string {
+    replacen_where(s, |c| any.contains(c), new, count)
+}
+
+fn strip_prefix_any(s: &string, any: &[char]) -> option<string> {
+    strip_prefix_where(s, |c| any.contains(c))
+}
+
+fn strip_suffix_any(s: &string, any: &[char]) -> option<string> {
+    strip_suffix_where(s, |c| any.contains(c))
+}

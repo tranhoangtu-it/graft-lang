@@ -195,13 +195,13 @@ fn __find_steadily(s: &string, part: &string, from: i64) -> i64 {
     -1
 }
 
-fn index_of(s: &string, part: &string) -> option<i64> {
+fn index_of(s: &string, part: &string) -> option<usize> {
     let at = __find_part(s, part, 0);
     if at < 0 { none } else { some(at) }
 }
 
 // Like `index_of`, but starts looking at `from`.
-fn index_of_from(s: &string, part: &string, from: i64) -> option<i64> {
+fn index_of_from(s: &string, part: &string, from: i64) -> option<usize> {
     let at = __find_part(s, part, if from < 0 { 0 } else { from });
     if at < 0 { none } else { some(at) }
 }
@@ -304,11 +304,10 @@ fn lines(s: &string) -> vec<string> {
     let mut out: vec<string> = [];
     let mut from = 0;
     while from < len(s) {
-        let mut to = __find_part(s, "\n", from);
-        if to < 0 {
-            to = len(s);
-        }
-        let end = if to > from && s[to - 1] == '\r' { to - 1 } else { to };
+        let found = __find_part(s, "\n", from);
+        let to = if found < 0 { len(s) } else { found };
+        // A `\r` is part of a line break only with the `\n` after it.
+        let end = if found > from && s[found - 1] == '\r' { found - 1 } else { to };
         push(&mut out, __part(s, from, end));
         from = to + 1;
     }
@@ -352,7 +351,7 @@ fn chars(s: &string) -> vec<char> {
 }
 
 // The characters, each after the place of its first byte.
-fn char_indices(s: &string) -> vec<(i64, char)> {
+fn char_indices(s: &string) -> vec<(usize, char)> {
     let mut out: vec<(i64, char)> = [];
     let mut at = 0;
     for c in chars(s) {
@@ -382,7 +381,7 @@ fn contains_where(s: &string, is: fn(char) -> bool) -> bool {
     chars(s).any(|c| is(c))
 }
 
-fn index_of_where(s: &string, is: fn(char) -> bool) -> option<i64> {
+fn index_of_where(s: &string, is: fn(char) -> bool) -> option<usize> {
     for (i, c) in char_indices(s) {
         if is(c) {
             return some(i);
@@ -391,7 +390,7 @@ fn index_of_where(s: &string, is: fn(char) -> bool) -> option<i64> {
     none
 }
 
-fn rfind_where(s: &string, is: fn(char) -> bool) -> option<i64> {
+fn rfind_where(s: &string, is: fn(char) -> bool) -> option<usize> {
     let mut found: option<i64> = none;
     for (i, c) in char_indices(s) {
         if is(c) {
@@ -437,7 +436,7 @@ fn trim_matches_where(s: &string, is: fn(char) -> bool) -> string {
     trim_end_matches_where(trim_start_matches_where(s, is), is)
 }
 
-fn count_where(s: &string, is: fn(char) -> bool) -> i64 {
+fn count_where(s: &string, is: fn(char) -> bool) -> usize {
     chars(s).filter(|c| is(c)).len()
 }
 
@@ -485,7 +484,7 @@ fn contains_any(s: &string, any: &[char]) -> bool {
     contains_where(s, |c| any.contains(c))
 }
 
-fn index_of_any(s: &string, any: &[char]) -> option<i64> {
+fn index_of_any(s: &string, any: &[char]) -> option<usize> {
     index_of_where(s, |c| any.contains(c))
 }
 
@@ -522,10 +521,10 @@ fn split_terminator(s: &string, at: &string, __line: i64, __site: i64) -> vec<st
     parts
 }
 
+// The parts from the last one on. What stands between them is looked for from the end, which
+// makes a difference where it overlaps itself.
 fn rsplit(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
-    let mut parts = split(s, at);
-    parts.reverse();
-    parts
+    __before_spots(s, __spots_back(s, at))
 }
 
 fn rsplit_once(s: &string, at: &string) -> option<(string, string)> {
@@ -679,7 +678,7 @@ fn __float_in(s: &string, __line: i64, __site: i64) -> f64 {
 }
 
 // How often a text stands in another one, without overlaps.
-fn count(s: &string, part: &string) -> i64 {
+fn count(s: &string, part: &string) -> usize {
     if len(part) == 0 {
         return 0;
     }
@@ -757,7 +756,7 @@ fn try_string(s: &string) -> result<string, string> {
 
 // ---- parts ------------------------------------------------------------------
 
-fn bytes(s: &string) -> vec<i64> {
+fn bytes(s: &string) -> vec<u8> {
     let mut out: vec<i64> = __room(len(s));
     for b in s {
         out.push(b);
@@ -766,7 +765,7 @@ fn bytes(s: &string) -> vec<i64> {
 }
 
 // Where `part` starts the last time.
-fn rfind(s: &string, part: &string) -> option<i64> {
+fn rfind(s: &string, part: &string) -> option<usize> {
     let mut at = len(s) - len(part);
     while at >= 0 {
         if __same_bytes(__word(s) + 8 + at, __word(part) + 8, len(part)) {
@@ -785,6 +784,9 @@ fn split_once(s: &string, at: &string) -> option<(string, string)> {
 
 // Like `split`, but gives at most `count` parts; the last one is all that is left.
 fn splitn(s: &string, count: i64, at: &string) -> vec<string> {
+    if len(at) == 0 && count > 0 {
+        return __between_spots(s, __spots(s, at).take(count - 1));
+    }
     let mut out: vec<string> = [];
     let mut from = 0;
     while len(out) < count - 1 {

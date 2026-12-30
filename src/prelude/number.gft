@@ -407,7 +407,8 @@ fn __parse_float(s: &string, short: bool) -> option<f64> {
             return some(if negative { -1e308 * 10.0 } else { 1e308 * 10.0 });
         }
         if eq_ignore_ascii_case(word, "nan") {
-            return some(0.0 * (1e308 * 10.0));
+            // It has the sign that is written, which `total_cmp` goes by.
+            return some(if negative { -f64::NAN } else { f64::NAN });
         }
         return none;
     }

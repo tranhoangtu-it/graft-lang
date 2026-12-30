@@ -1,25 +1,25 @@
-// Functions of `range`, the numbers of `a..b` as a value.
-fn rev(r: range) -> range {
+// Functions of `range`, the numbers of `a..b` as a value. They are of the kind `N` of its ends.
+fn rev<N>(r: range<N>) -> range<N> {
     range { from: r.from + (r.count - 1) * r.step, step: -r.step, count: r.count }
 }
 
 // Every `step`th of the numbers, from the first on.
-fn step_by(r: range, step: i64, __line: i64, __site: i64) -> range {
+fn step_by<N>(r: range<N>, step: i64, __line: i64, __site: i64) -> range<N> {
     if step < 1 {
         panic("a step is at least 1, found {}", step);
     }
     range { from: r.from, step: r.step * step, count: (r.count + step - 1) / step }
 }
 
-fn to_vec(r: range) -> vec<i64> {
-    let mut out: vec<i64> = __room(r.count);
+fn to_vec<N>(r: range<N>) -> vec<N> {
+    let mut out: vec<N> = __room(r.count);
     for i in r {
         out.push(i);
     }
     out
 }
 
-fn is_empty(r: range) -> bool {
+fn is_empty<N>(r: range<N>) -> bool {
     r.count == 0
 }
 
@@ -28,23 +28,23 @@ fn contains(r: range, x: i64) -> bool {
     (x - r.from) % r.step == 0 && steps >= 0 && steps < r.count
 }
 
-fn sum(r: range) -> i64 {
-    let mut out = 0;
+fn sum<N>(r: range<N>) -> N {
+    let mut out: N = __number(0);
     for i in r {
-        out += i;
+        out = __plus(out, i);
     }
     out
 }
 
-fn product(r: range) -> i64 {
-    let mut out = 1;
+fn product<N>(r: range<N>) -> N {
+    let mut out: N = __number(1);
     for i in r {
-        out = out * i;
+        out = __times(out, i);
     }
     out
 }
 
-fn map<T>(r: range, f: fn(i64) -> T) -> vec<T> {
+fn map<N, T>(r: range<N>, f: fn(N) -> T) -> vec<T> {
     let mut out: vec<T> = __room(r.count);
     for i in r {
         out.push(f(i));
@@ -52,17 +52,17 @@ fn map<T>(r: range, f: fn(i64) -> T) -> vec<T> {
     out
 }
 
-fn filter(r: range, wanted: fn(i64) -> bool) -> vec<i64> {
-    let mut out: vec<i64> = [];
+fn filter<N>(r: range<N>, wanted: fn(N) -> bool) -> vec<N> {
+    let mut out: vec<N> = [];
     for i in r {
-        if wanted(i) {
+        if wanted(clone(&i)) {
             out.push(i);
         }
     }
     out
 }
 
-fn filter_map<T>(r: range, f: fn(i64) -> option<T>) -> vec<T> {
+fn filter_map<N, T>(r: range<N>, f: fn(N) -> option<T>) -> vec<T> {
     let mut out: vec<T> = [];
     for i in r {
         if let some(x) = f(i) {
@@ -72,7 +72,7 @@ fn filter_map<T>(r: range, f: fn(i64) -> option<T>) -> vec<T> {
     out
 }
 
-fn flat_map<T>(r: range, f: fn(i64) -> vec<T>) -> vec<T> {
+fn flat_map<N, T>(r: range<N>, f: fn(N) -> vec<T>) -> vec<T> {
     let mut out: vec<T> = [];
     for i in r {
         __take_in(&mut out, f(i));
@@ -80,7 +80,7 @@ fn flat_map<T>(r: range, f: fn(i64) -> vec<T>) -> vec<T> {
     out
 }
 
-fn fold<A>(r: range, start: A, f: fn(A, i64) -> A) -> A {
+fn fold<N, A>(r: range<N>, start: A, f: fn(A, N) -> A) -> A {
     let mut out = start;
     for i in r {
         out = f(out, i);
@@ -88,7 +88,7 @@ fn fold<A>(r: range, start: A, f: fn(A, i64) -> A) -> A {
     out
 }
 
-fn any(r: range, wanted: fn(i64) -> bool) -> bool {
+fn any<N>(r: range<N>, wanted: fn(N) -> bool) -> bool {
     for i in r {
         if wanted(i) {
             return true;
@@ -97,7 +97,7 @@ fn any(r: range, wanted: fn(i64) -> bool) -> bool {
     false
 }
 
-fn all(r: range, wanted: fn(i64) -> bool) -> bool {
+fn all<N>(r: range<N>, wanted: fn(N) -> bool) -> bool {
     for i in r {
         if !wanted(i) {
             return false;
@@ -106,7 +106,7 @@ fn all(r: range, wanted: fn(i64) -> bool) -> bool {
     true
 }
 
-fn count(r: range, wanted: fn(i64) -> bool) -> i64 {
+fn count<N>(r: range<N>, wanted: fn(N) -> bool) -> usize {
     let mut out = 0;
     for i in r {
         out += to_i64(wanted(i));
@@ -115,9 +115,9 @@ fn count(r: range, wanted: fn(i64) -> bool) -> i64 {
 }
 
 // The first number that is wanted.
-fn find(r: range, wanted: fn(i64) -> bool) -> option<i64> {
+fn find<N>(r: range<N>, wanted: fn(N) -> bool) -> option<N> {
     for i in r {
-        if wanted(i) {
+        if wanted(clone(&i)) {
             return some(i);
         }
     }
@@ -125,12 +125,12 @@ fn find(r: range, wanted: fn(i64) -> bool) -> option<i64> {
 }
 
 // The number with the least key, the first of several.
-fn min_by_key<K>(r: range, key: fn(i64) -> K, __line: i64, __site: i64) -> i64 {
-    r.to_vec().min_by_key(|i| key(i))
+fn min_by_key<N, K>(r: range<N>, key: fn(N) -> K, __line: i64, __site: i64) -> N {
+    r.to_vec().min_by_key(|i| key(clone(i)))
 }
 
-fn max_by_key<K>(r: range, key: fn(i64) -> K, __line: i64, __site: i64) -> i64 {
-    r.to_vec().max_by_key(|i| key(i))
+fn max_by_key<N, K>(r: range<N>, key: fn(N) -> K, __line: i64, __site: i64) -> N {
+    r.to_vec().max_by_key(|i| key(clone(i)))
 }
 
 // As `{:?}` has it: `1..4`. How it was written is not known any more.

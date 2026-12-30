@@ -69,6 +69,12 @@ is 260 for a `u8` as well, where Rust ends the program or, in a release build, g
 of a `u64` know no sign, `x as u8` keeps 8 bits, and `wrapping_add`, `checked_sub`,
 `saturating_sub`, `leading_zeros` and the like go by the size of the type.
 
+A length, a position or a count calculates like an `i64`, so `len(v) - 5` can be below 0 and
+`len(v) - 1 >= 0` asks what it says. Only what would leave its range answers as for a `usize` in Rust: of a
+list of three elements, `len(v).checked_sub(5)` is `none` and `len(v).saturating_sub(5)` is 0. The numbers of a
+range are of the type of its ends. `b'a'` and the `bytes()` of a text are of the type `u8`, while a byte that is
+taken out by its position, `s[i]`, is an `i64`.
+
 `u128` and `i128` are two words that are copied like an `i64`, and they have its operators and
 functions. They go together with no other numbers, so `x as u128` or `to_u128(x)` stands where one of
 64 bits meets them; a literal is of whatever type its place calls for. `let mut sum = 0;` to which a
@@ -210,12 +216,12 @@ are called value by value as well, in the order Rust has.
 A string literal is a template: `"{name}"` and `"{a + b}"` hold the value itself, and every `{}`
 stands for one of the values that follow, as in `print("{} of {}", a, b)`. After a colon comes how
 to write it. `{:8}` makes the value at least 8 characters wide, `{:<8}`, `{:>8}` and `{:^8}` choose
-the side, `{:*>8}` fills up with `*`, `{:08}` with zeros, `{:.2}` rounds to two digits, `{:>10.2}`
-does both, `{:+}` shows the sign, and `{:x}`, `{:X}`, `{:b}` and `{:o}` write an integer in another
+the side, `{:*>8}` fills up with `*`, `{:08}` puts zeros before the digits of a number, `{:.2}` rounds to
+two digits, `{:>10.2}` does both, `{:+}` shows the sign, and `{:x}`, `{:X}`, `{:b}` and `{:o}` write an integer in another
 base. A width can come from a variable: `{x:>w$}`. `{:?}` puts strings and characters in quotes, and
 `{:#?}` writes a value over several lines, a line for each part. In `{:.2?}`, `{:4?}` and `{:02x?}` the
-rest is for every number inside of the value. `{:.3}` of a text is its first three characters, and
-`{:e}` writes a number as `1.5e3`.
+rest is for every number inside of the value. `{:.3}` of a text is its first three characters, `{:e}`
+writes a number as `1.5e3` and `{:E}` as `1.5E3`, and `{:.2e}` keeps two digits after the point of an `f64`.
 Braces that are part of the text are written `\{` and `\}`, or doubled in a template.
 
 Any value can be printed, including lists, maps, structs and enums. `print(a, b, c)` puts a space
@@ -382,7 +388,11 @@ A variable can be another name for a place: after `let item = &mut shelf.items[i
 `item.count` changes the list. Up to the last mention of `item`, the list can't be used in any
 other way. With `&` instead of `&mut` it can be read but not changed. One that is declared with
 `let mut` can stand for one place after the other: `at = &mut node.next;` moves it on, and
-`*at = none;` changes what it stands for.
+`*at = none;` changes what it stands for. A parameter `mut x: &mut T`, as Rust writes it, is such a variable of the
+function: `x = other;` leaves the caller's value alone, while without the `mut` it writes there.
+`std::mem::swap(&mut a, &mut b)` and `(a, b) = (b, a)` exchange what two such variables stand for,
+`std::mem::swap(a, b)` the values. A `&` variable that gets a part of a text or a list holds a copy of it, so
+`s = &s[1..]` in a loop copies what is left each time.
 
 A part of a list can get a name in the same way. After `let row = &mut grid[y * w..(y + 1) * w];`,
 `row` is a list of those elements where they are: `row[0] = 1`, `row.sort()` and a function that takes
@@ -435,6 +445,9 @@ and changed all the time.
 
 A value can't be moved out of an element of a list. Use `clone`, `remove`, `pop`, `take(&mut place)`,
 which leaves something empty behind, or `replace(&mut place, new)`; both give back the old value.
+A type needs no `clone` of its own. One that is written for it may only copy the value part by part, as
+`#[derive(Clone)]` does, since a list or a struct around the value is copied without it; a function that
+does more gets another name.
 
 ## Values with several owners
 
@@ -551,10 +564,12 @@ fn main() {
 }
 ```
 
-`text.parse()` gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
+`text.parse()`, like `n.try_into()`, gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
 function `from_str`. What can go wrong with it is a `ParseIntError`, a `ParseFloatError`, a
 `ParseBoolError` or a `ParseCharError`, with the texts these have in Rust, and `n.try_into()` gives a
-`TryFromIntError` for a number that does not fit.
+`TryFromIntError` for a number that does not fit. A number beside it, as in `unwrap_or(0)`, says nothing about
+its type: `let port: u16 = "70000".parse().unwrap_or(8080);` is 8080. Where nothing says it, a whole number that
+is read is an `i32`, as in Rust, so write `let n: i64 = ..` for one that can be larger.
 
 `main` may be `fn main() -> result<unit, string>` and end with `ok()`. An error then goes to the
 error output, with `error: ` before it, and the exit code is 1. For things that can only go wrong
@@ -1074,10 +1089,13 @@ comes next, whatever white space is between; `read_line() -> option<string>` wit
 **Integers**: `abs`, `signum`, `pow(base, exponent)`, `gcd`, `lcm`, `isqrt`, `rem_euclid(m)`,
 `div_euclid(m)`, `mul_mod(a, b, m)`, `pow_mod(base, exponent, m)`, `is_prime`, `primes(n)` up to `n`,
 `factors -> vec<(i64, i64)>` with the exponents, `divisors`, `digits`, `count_ones`, `leading_zeros`,
-`trailing_zeros`, and `wrapping_`, `checked_` and `saturating_` before `add`, `sub`, `mul`; `random(n)`
-(*io*) from 0 to `n - 1`; `i64::MAX`, `i64::MIN`. `u128` and `i128` have these too, but for the
-prime numbers, and `to_le_bytes`, `from_le_bytes` and `from_str_radix`. A `big` has `abs`, `pow`, `gcd`, `isqrt` and
-`pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
+`trailing_zeros`, and `wrapping_`, `checked_`, `saturating_` and `overflowing_` before `add`, `sub`,
+`mul`; `random(n)` (*io*) from 0 to `n - 1`; `i64::MAX`, `i64::MIN`. `u128` and `i128` have these too,
+but for the prime numbers, and `to_le_bytes`, `from_le_bytes` and `from_str_radix`. Whole numbers of
+every size have `abs_diff`, `rotate_left`, `rotate_right`, `leading_ones`, `trailing_ones`, `ilog2` and `ilog10`,
+those without a sign `is_power_of_two` and `next_power_of_two`, and `neg`, `pow`, `div`, `rem`, `shl` and
+`shr` can come after `checked_` and `wrapping_`; each gives at the ends of its type what it gives in Rust.
+A `big` has `abs`, `pow`, `gcd`, `isqrt` and `pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
 
 **`f64`**: `abs`, `sqrt`, `cbrt`, `hypot(y)`, `floor`, `ceil`, `round`, `trunc`, `fract`, `exp`, `ln`,
 `log2`, `log10`, `pow`, `powi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`,
@@ -1097,8 +1115,11 @@ character, `pop`, `append(more)`, `clear`, `is_empty`, `slice(from, to)` or `s[a
 `replace(old, new)`, `repeat(count)`, `rev`, `pad_start(width)`, `pad_end(width)`, `to_upper`,
 `to_lower`, `parse_i64 -> option<i64>`, `parse_f64 -> option<f64>`, `split_once(at)`,
 `strip_prefix(part)`, `strip_suffix(part)`. `split(at)`, `lines`, `words`, `chars`, `char_indices` and
-`bytes` give lists, and `ints` and `floats` the numbers of a text. What to look for is a string, a
-character, a list of characters, or a function that says so: `s.split(|c| c.is_space())`. `trim` and
+`bytes` give lists, and `ints` and `floats` the numbers of a text. So do `splitn(count, at)`,
+`split_inclusive`, `split_terminator`, `matches` and `match_indices`, and each that Rust has with an `r`
+before its name, such as `rsplit` and `rmatches`, goes from the end. What to look for is a string, a
+character, a list of characters, or a function that says so: `s.split(|c| c.is_space())`. A line ends
+with `\n` or `\r\n`; a `\r` alone belongs to it. `trim` and
 `words` take away white space of any kind, also a no-break space. `to_upper` and `to_lower` of a text
 follow Unicode as Rust does: `ß` becomes `SS`, and a capital sigma at the end of a word gets the
 form it has there.
@@ -1114,14 +1135,16 @@ form it has there.
 `max_by_key(key)`, `count(wanted)`, `any`, `all`, `contains(x)`, `fold(start, f)`, `join(between)`,
 `is_sorted`, `lower_bound(x)`, `binary_search(x) -> result<i64, i64>` a value. `counts`, `to_map`,
 `to_set`, `to_deque` and `to_heap` make another kind of collection. Sorting keeps equal elements in
-order.
+order; of equal elements, `min` gives the first and `max` the last. An `f64` that is no number stands in
+no order to any other: `<`, `<=`, `>` and `>=` are all `false` for it, as they are for two tuples, lists or
+structs whose first difference is such a number, and `partial_cmp` gives `none`.
 
 **`map`**: `m[key]`, `m[key] = value`, `insert(key, value)`, `get(key) -> option<V>`,
 `get_or(key, other)`, `contains(key)`, `remove(key) -> option<V>`, `retain`, `keys`, `values`,
 `entries -> vec<(K, V)>`, `clear`, `is_empty`.
 
-**`set`, `deque`, `heap`**: `insert(x)`, which says whether it is new, `contains`, `remove`, `union`,
-`intersection`, `difference`, `is_subset`; `push_back`, `push_front`, `pop_back`, `pop_front`,
+**`set`, `deque`, `heap`**: `insert(x)`, which says whether it is new, `contains`, `get(x)`, `take(x)`,
+`remove`, `union`, `intersection`, `difference`, `is_subset`; `push_back`, `push_front`, `pop_back`, `pop_front`,
 `front`, `back` and `d[i]`; `push`, `pop` and `peek`.
 
 **`option` and `result`**: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect(why)`,
@@ -1139,10 +1162,14 @@ number of heap blocks in use; it has no effect.
 A path is text in UTF-8 on Windows and any bytes on Linux. `/` works in paths on both.
 
 A program may define a function with the same name as one of the library's. Its own comes first, but
-after a dot the library's does if it has one for that kind of value: `s.trim()` is always the library's.
+after a dot the library's does if it has one for that kind of value: `s.trim()` is always the library's,
+and so is what is called by its path, as in `std::cmp::max(a, b)`.
 The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_eq`, `clone`,
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
-again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
+again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`. A file that writes
+`Some`, `None`, `Ok` or `Err` with a capital letter, as Rust does, may use the small words as names of its own,
+such as `|err|` or `let none = 5;`; the canonical form then says the variants by their whole names, `option::none`
+or `result::ok(x)`.
 
 ## Network
 
@@ -1321,7 +1348,8 @@ a part such as `v[a..b]` is a copy.
 
 A character has one character in the other case: for the hundred or so whose upper case is several, such
 as `ß`, `c.to_uppercase()` gives the character itself, while a text gets all of them. `{:?}` writes
-a text with the characters in it that can't be seen as they are, where Rust writes their numbers.
+the characters that can't be seen by their number, as Rust does, but not the ones that have no meaning yet
+nor the marks of every script.
 
 The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
 `names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a

@@ -9,7 +9,7 @@ use crate::ast::Node;
 use crate::check::FRESH;
 use crate::defs::last_part;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
-use crate::types::{is_tuple, Ty, BIG, I128, JSON_VALUE, U128, U64};
+use crate::types::{is_tuple, Ty, BIG, I128, JSON_VALUE, LEN, U128, U64};
 
 /// The values decoded so far, which are freed when a later one cannot be.
 type Decoded = Vec<(Place, Ty)>;
@@ -230,7 +230,7 @@ impl<'a> Lowerer<'a> {
         let gives = Ty::with_args("option", &[ty]);
         let words = vec![value.clone(), why.clone()];
         let simple = match ty {
-            Ty::I64 => Some((i64::MIN, i64::MAX)),
+            Ty::I64 | LEN => Some((i64::MIN, i64::MAX)),
             Ty::Int(kind) if ty != U64 => {
                 let half = 1i64 << (kind.bits() - 1);
                 Some(match kind.is_signed() {

@@ -4,12 +4,29 @@
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long to wait between checks on a running program.
 const POLL: Duration = Duration::from_millis(1);
+
+/// How often a program that is busy is tried again, and how long to wait in between.
+const TRIES: usize = 100;
+const BUSY: Duration = Duration::from_millis(5);
+
+/// Starts a program that may have been written a moment ago. Linux runs no file that somebody
+/// can still write to, and a process that another thread is starting right now has the file
+/// open like this one had it.
+pub fn start(command: &mut Command) -> io::Result<Child> {
+    for _ in 1..TRIES {
+        match command.spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => thread::sleep(BUSY),
+            done => return done,
+        }
+    }
+    command.spawn()
+}
 
 /// What the program is given.
 #[derive(Default)]
@@ -57,7 +74,7 @@ pub fn run(exe: &Path, input: &Input, limit: Duration, cap: usize) -> io::Result
     if let Some(folder) = &input.folder {
         command.current_dir(folder);
     }
-    let mut child = command
+    command
         .args(&input.args)
         .stdin(if has_input {
             Stdio::piped()
@@ -65,8 +82,8 @@ pub fn run(exe: &Path, input: &Input, limit: Duration, cap: usize) -> io::Result
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let mut child = start(&mut command)?;
     let no_pipe = || io::Error::other("the program has no pipe to read from");
     let out = child.stdout.take().ok_or_else(no_pipe)?;
     let err = child.stderr.take().ok_or_else(no_pipe)?;

@@ -37,11 +37,9 @@ fn a_message_of_any_length_goes_to_the_errors() {
 fn a_program_ends_when_nobody_reads_what_it_prints() {
     let src = "fn main() uses io { loop { print(\"on and on\"); } }";
     let (dir, exe) = built("unread", src);
-    let mut child = Command::new(&exe)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("runs");
+    let mut command = Command::new(&exe);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = graft::runner::start(&mut command).expect("runs");
     drop(child.stdout.take());
     let done = child.wait_with_output().expect("ends");
     assert_eq!(text(&done.stderr), "");
@@ -59,7 +57,10 @@ fn a_program_ends_when_nobody_reads_what_it_prints() {
 fn a_program_says_that_the_disk_is_full() {
     let (dir, exe) = built("full", "fn main() uses io { print(\"lost\"); }");
     let full = std::fs::File::create("/dev/full").expect("there is one");
-    let done = Command::new(&exe).stdout(full).output().expect("runs");
+    let mut command = Command::new(&exe);
+    command.stdout(full).stderr(Stdio::piped());
+    let child = graft::runner::start(&mut command).expect("runs");
+    let done = child.wait_with_output().expect("ends");
     let why = "error: cannot write the output: the disk is full\n";
     assert_eq!(
         (text(&done.stderr).as_str(), done.status.code()),
@@ -123,7 +124,13 @@ fn main() uses io {
 #[test]
 fn paths_can_be_long_and_what_is_wrong_with_one_is_said() {
     let (dir, exe) = built("paths", PATHS);
-    let done = Command::new(&exe).current_dir(&dir).output().expect("runs");
+    let mut command = Command::new(&exe);
+    command
+        .current_dir(&dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = graft::runner::start(&mut command).expect("runs");
+    let done = child.wait_with_output().expect("ends");
     let name = "x".repeat(300);
     let part = "long".repeat(30);
     let long = match cfg!(windows) {
@@ -249,10 +256,12 @@ fn a_variable_of_the_environment_is_found_by_its_whole_name() {
     let src =
         "fn main() uses io { print(env(\"GRAFT_TEST_PART\")); print(env(\"GRAFT_TEST_PARTY\")); }";
     let (dir, exe) = built("environment", src);
-    let done = Command::new(&exe)
+    let mut command = Command::new(&exe);
+    command
         .env("GRAFT_TEST_PARTY", "a=b")
-        .output()
-        .expect("runs");
+        .stdout(Stdio::piped());
+    let child = graft::runner::start(&mut command).expect("runs");
+    let done = child.wait_with_output().expect("ends");
     assert_eq!(text(&done.stdout), "None\nSome(\"a=b\")\n");
     let _ = std::fs::remove_dir_all(dir);
 }

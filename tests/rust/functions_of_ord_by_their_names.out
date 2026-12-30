@@ -1,0 +1,7 @@
+9 b
+Card { rank: 2, name: "y" }
+Some(2) None
+2 3 10
+Less None
+true
+["apple", "fig", "pear"] 5

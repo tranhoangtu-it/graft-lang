@@ -297,6 +297,51 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// Reports a chain whose functions print or change something where a list is made of its
+    /// values before the last function sees them, or sees them the other way round: Rust calls
+    /// one function after the other for each value.
+    pub(super) fn chains_in_order(&mut self, f: &Node, cx: &Cx<'_>) {
+        // Those that call their own function for each value.
+        const FOR_EACH: [&str; 10] = [
+            "min_by_key",
+            "max_by_key",
+            "least_by_key",
+            "greatest_by_key",
+            "min_by",
+            "max_by",
+            "least_by",
+            "greatest_by",
+            "reduce",
+            "partition",
+        ];
+        // Those that need not see all values, and those that begin at the end.
+        const OTHERS: [&str; 5] = ["rev", "rposition", "try_fold", "try_fold_ok", "is_sorted"];
+        fn wrong(n: &Node) -> Option<(&Node, &'static str)> {
+            let function = match (n.kind, n.target.get()) {
+                (Kind::Call, Some(Ty::Named(full, _))) => full.strip_prefix("std::vec::"),
+                _ => None,
+            };
+            let shows = |f: &&str| {
+                let acts = n.kids[1..].iter().any(super::acts);
+                let asks = OTHERS.contains(f) || acts && FOR_EACH.contains(f);
+                asks && crate::lower::acting(&n.kids[0]).0 > 0
+            };
+            let here = function.filter(shows).map(|f| (n, f));
+            here.or_else(|| n.kids.iter().find_map(wrong))
+        }
+        if self.sigs.runtime {
+            return;
+        }
+        if let Some((n, function)) = wrong(&f.kids[3]) {
+            let path = cx.path_of(n).unwrap_or_default();
+            let function = function.replace("least", "min").replace("greatest", "max");
+            let msg = format!(
+                "the functions of this chain print or change something, and Rust calls them in another order for `{function}` than they are called here; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
+            );
+            self.emit("E0408", msg, n.span, path, None);
+        }
+    }
+
     /// Holds what a chain uses as long as one of the names is used, or for a loop.
     pub(super) fn hold_used<'a>(
         used: Vec<Used>,
@@ -323,7 +368,8 @@ impl<'s> Checker<'s> {
 
     /// `a..` as a value: the numbers from `a` on.
     pub(super) fn open_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Ty {
-        self.ends(n, cx);
+        let kind = cx.written_number(None);
+        self.ends(n, kind, cx);
         let kind = n.kids[0]
             .ty
             .get()

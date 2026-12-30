@@ -230,7 +230,9 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
             | "num::TryFromIntError"
             | "num::IntErrorKind"
             | "ParseBoolError"
-            | "char::ParseCharError"),
+            | "char::ParseCharError"
+            | "char::CharTryFromError"
+            | "char::TryFromCharError"),
             [],
         ) => Ty::named(crate::defs::last_part(name)),
         ("HashMap", [_, _]) => Ty::with_args("map", args),
@@ -279,8 +281,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "f64::consts::E" | "consts::E" => named("f64::E"),
         "f32::consts::PI" => named("f32::PI"),
         "f32::consts::E" => named("f32::E"),
-        // No list is longer, and it stays greater than all others among numbers of any kind.
-        "usize::MAX" | "isize::MAX" => named("i64::MAX"),
+        "usize::MAX" => named("u64::MAX"),
+        "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
@@ -508,6 +510,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(method("parse", args, &types));
         }
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
+        // The function of a trait, which every value has that can be compared.
+        ("Ord" | "cmp::Ord", "max" | "min" | "cmp", 2)
+        | ("Ord" | "cmp::Ord", "clamp", 3)
+        | ("PartialOrd" | "cmp::PartialOrd", "partial_cmp", 2) => {
+            let first = looked_at(args.remove(0));
+            args.insert(0, first);
+            return Ok(method(last, args, &[]));
+        }
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
@@ -668,7 +678,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "as_deref_mut" if count == 1 => call(".as_mut", args),
         "into_owned" if count == 1 => call("clone", args),
         "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
-        "as_bytes" if count == 1 => call(".bytes", args),
+        "as_bytes" | "into_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
             call(&format!(".{name}"), args.swap_remove(0).kids)
@@ -753,7 +763,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             Node::new(Kind::ArrayRepeat, "", args)
         }
         // Of which type the numbers are is said nowhere else.
-        "sum" | "product" if matches!(types, [U128 | I128]) => {
+        "sum" | "product" if super::said::is_total(&args[0], types) => {
             call(&format!(".{name}::<{}>", types[0].name()), args)
         }
         // `x.zip(1..)` counts along.
@@ -819,6 +829,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "next" if count == 1 && !is_place(&args[0]) => call(".first", args),
         "next_back" if count == 1 => match is_place(&args[0]) {
             true => call(".pop_back", args),
+            // The functions of the chain are called for the last value first.
+            false if has_function(&args[0]) => call(".first", vec![call(".rev", args)]),
             false => call(".last", args),
         },
         // `c.is_digit(10)`
@@ -986,6 +998,39 @@ fn makes_value(n: &Node) -> bool {
     n.kind == Kind::Var && (known.contains(&variant(&n.val)) || is_declared)
 }
 
+/// What is given to a function: `Some`, `Ok` or `Err` alone is what puts a value into it, and
+/// `Ord::max` is `|a, b| a.max(b)`.
+pub(super) fn as_function(given: Node) -> Node {
+    if given.kind != Kind::Var {
+        return given;
+    }
+    let makers = [
+        "Some",
+        "Ok",
+        "Err",
+        "Option::Some",
+        "Result::Ok",
+        "Result::Err",
+    ];
+    if makers.contains(&given.val.as_str()) {
+        return maker(given);
+    }
+    let path = given.val.strip_prefix("std::").unwrap_or(&given.val);
+    let of_two = match path.strip_prefix("cmp::").unwrap_or(path) {
+        "Ord::max" => ".max",
+        "Ord::min" => ".min",
+        "Ord::cmp" => ".cmp",
+        "PartialOrd::partial_cmp" => ".partial_cmp",
+        _ => return given,
+    };
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(given.span);
+    let named = |kind: Kind| ["a", "b"].map(|name| new(kind, name, vec![]));
+    let called = new(Kind::Call, of_two, named(Kind::Var).to_vec());
+    let body = new(Kind::Block, "", vec![called]);
+    let parts = named(Kind::Bind).into_iter().chain([body]);
+    new(Kind::Lambda, "", parts.collect())
+}
+
 /// `|x| Some(x)` for `Some`.
 fn maker(name: Node) -> Node {
     let span = name.span;
@@ -1087,6 +1132,13 @@ pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
     }
 }
 
+/// Whether a function of the program is called for the values of a chain.
+pub(super) fn has_function(n: &Node) -> bool {
+    n.kind == Kind::Call
+        && n.val.starts_with('.')
+        && (n.kids[1..].iter().any(|k| k.kind == Kind::Lambda) || has_function(&n.kids[0]))
+}
+
 /// Whether the last call makes a list of a text, which no type of a program would do under
 /// these names.
 pub(super) fn is_list(n: &Node) -> bool {
@@ -1126,7 +1178,9 @@ fn is_other(n: &Node) -> bool {
     ];
     match n.kind {
         Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
-        Kind::Call if n.val == ".rev" || n.val == ".step_by" => is_other(&n.kids[0]),
+        Kind::Call if matches!(&*n.val, ".rev" | ".step_by" | ".clone") => is_other(&n.kids[0]),
+        // What a function of the program gives can be a range or a set.
+        Kind::Call if !n.val.starts_with('.') => true,
         Kind::Call => keeps.contains(&n.val.as_str()),
         _ => false,
     }
@@ -1342,6 +1396,14 @@ impl Parser {
         pairs.any(|w| asks(&w[0].t) && w[1].t == T::LParen)
     }
 
+    /// Whether `n` is a variable that `let it = x.iter();` declared, or a copy of one.
+    pub(super) fn is_iterator(&self, n: &Node) -> bool {
+        match n.kind {
+            Kind::Var => self.iterators.contains(&n.val),
+            Kind::Call if matches!(&*n.val, "clone" | ".clone") => self.is_iterator(&n.kids[0]),
+            _ => false,
+        }
+    }
     /// Whether the variable `name` gives its values one by one here.
     pub(super) fn is_asked(&self, name: &str) -> bool {
         let mut known = self.one_by_one.iter().rev();
@@ -1410,6 +1472,10 @@ impl Parser {
             false
         };
         rest.iter().enumerate().all(|(i, t)| {
+            // A text that shows the variable between `{` and `}` may show all of it.
+            if let T::Str(text) = t {
+                return !text.contains(&format!("{{{name}"));
+            }
             let T::Ident(word) = t else {
                 return true;
             };

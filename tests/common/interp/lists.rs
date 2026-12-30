@@ -329,7 +329,7 @@ impl<'a> Machine<'a> {
                         "min" | "min_by_key" => less(&key, b),
                         // The last of several.
                         "max_by_key" => !less(&key, b),
-                        _ => less(b, &key),
+                        _ => matches!(key.order(b), Some(Ordering::Greater | Ordering::Equal)),
                     });
                     if better {
                         best = Some((key, x));

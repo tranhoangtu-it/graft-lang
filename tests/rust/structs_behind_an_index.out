@@ -1,0 +1,4 @@
+Bag { all: [Item { n: 2, next: Some(Item { n: 7, next: None, name: "q" }), name: "a!" }, Item { n: 0, next: None, name: "" }], reads: 0, writes: 5 }
+Some(Item { n: 7, next: None, name: "q" }) Bag { all: [Item { n: 2, next: None, name: "a!" }, Item { n: 0, next: None, name: "" }], reads: 0, writes: 6 }
+Bag { all: [Item { n: 2, next: None, name: "a!" }, Item { n: 3, next: None, name: "w" }], reads: 0, writes: 7 }
+Bag { all: [Item { n: 2, next: None, name: "a!" }, Item { n: 3, next: None, name: "w3" }], reads: 0, writes: 8 }

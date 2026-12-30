@@ -129,6 +129,41 @@ fn a_variable_moves_on_only_within_what_it_started_with() {
 }
 
 #[test]
+fn a_variable_is_in_the_way_only_of_what_it_has_come_to() {
+    let start = "let mut a = [1]; let mut b = [[2], [3]]; let mut at = &mut a;";
+    for fine in [
+        "b.push([4]); at = &mut b[0]; at.push(1);",
+        "for part in &mut b { at = &mut part; } at.push(1);",
+        "let mut to = &mut b[0]; std::mem::swap(&mut at, &mut to); at.push(1); to.push(2); at.push(3);",
+    ] {
+        let src = format!("fn main() {{ {start} {fine} print(a, b); }}");
+        assert_eq!(diag_codes(&src), Vec::<String>::new(), "{fine}");
+    }
+    for wrong in [
+        "at = &mut b[0]; b.push([4]); at.push(1);",
+        "for i in 0..3 { b.push([4]); at.push(i); at = &mut b[0]; }",
+        "let mut to = &mut b[0]; std::mem::swap(&mut at, &mut to); b.push([4]); at.push(1);",
+    ] {
+        let src = format!("fn main() {{ {start} {wrong} print(a, b); }}");
+        assert_eq!(diag_codes(&src), ["E0404"], "{wrong}");
+    }
+    // What another variable came to stand in counts as well.
+    let through = "let mut to = &mut b[0]; to = &mut c[0]; at = &mut to; c.push([6]); at.push(1);";
+    let before = format!("fn main() {{ let mut c = [[5]]; {start} {through} print(a, b); }}");
+    assert_eq!(diag_codes(&before), ["E0404"]);
+    let after = format!("fn main() {{ {start} let mut c = [[5]]; {through} print(a, b); }}");
+    assert_eq!(diag_codes(&after), ["E0403"]);
+}
+
+#[test]
+fn a_reference_is_not_taken_out_of_its_variable() {
+    let src = "fn main() { let mut a = 1; let mut b = 2; let mut p = &mut a; let q = std::mem::replace(&mut p, &mut b); *q += 1; print(a, b); }";
+    assert_eq!(diag_codes(src), ["E0002"]);
+    let src = "fn main() { let mut p = some((1, 2)); if let some((mut a, mut b)) = &mut p { std::mem::swap(&mut a, &mut b); *a += 1; } print(p); }";
+    assert_eq!(diag_codes(src), ["E0403", "E0403"]);
+}
+
+#[test]
 fn a_change_of_a_copy_that_was_meant_for_the_place_is_not_repaired_silently() {
     let src = "fn f(n: &mut option<i64>) { let x = match n { some(v) => v, none => { return; } }; x += 1; }\n\nfn main() { let mut n = some(1); f(&mut n); print(n); }\n";
     let project = project_from(src).expect("it parses");

@@ -12,6 +12,28 @@ fn contains<T>(s: &set<T>, x: &T) -> bool {
     s.items.contains(x)
 }
 
+// The value of the set that is equal to `x`.
+fn get<T>(s: &set<T>, x: &T) -> option<T> {
+    let i = __find(s.items, x, __hash(x));
+    if i < 0 { none } else { some(clone(s.items.keys[i])) }
+}
+
+// The same, which is taken out of the set.
+fn take_out<T>(s: &mut set<T>, x: &T) -> option<T> {
+    let found = get(s, x);
+    if found.is_some() {
+        s.items.remove(x);
+    }
+    found
+}
+
+// Puts `x` in the place of the value that is equal to it, and gives that one.
+fn replace<T>(s: &mut set<T>, x: T) -> option<T> {
+    let before = take_out(s, &x);
+    s.insert(x);
+    before
+}
+
 // Whether the value was there.
 fn remove<T>(s: &mut set<T>, x: &T) -> bool {
     s.items.remove(x).is_some()
@@ -27,6 +49,13 @@ fn is_empty<T>(s: &set<T>) -> bool {
 
 fn to_vec<T>(s: &set<T>) -> vec<T> {
     s.items.keys()
+}
+
+// Takes all values out and leaves the set empty.
+fn drain<T>(s: &mut set<T>) -> vec<T> {
+    let all = to_vec(s);
+    clear(s);
+    all
 }
 
 fn union<T>(a: &set<T>, b: &set<T>) -> set<T> {

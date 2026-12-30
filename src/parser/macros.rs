@@ -82,8 +82,13 @@ fn called_macro(name: &str, mut args: Vec<Node>, elements: &[Span]) -> Node {
     }
     template::take_names_out(function, &mut args);
     show_options(&mut args, elements);
-    if function == "print_text" && args.len() > 1 {
-        args = vec![Node::new(Kind::Call, "format", args)];
+    if function == "print_text" {
+        args = match args.len() {
+            // Its braces are doubled as in every template.
+            1 => vec![template::plain(args.swap_remove(0))],
+            0 => args,
+            _ => vec![Node::new(Kind::Call, "format", args)],
+        };
     }
     Node::new(Kind::Call, function, args)
 }

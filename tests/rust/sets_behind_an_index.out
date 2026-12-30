@@ -1,0 +1,6 @@
+Some(1)
+Some(3)
+Some(5)
+Some(8) true
+true
+Bag { all: [{2}, {}], reads: 0, writes: 7 }

@@ -1,0 +1,14 @@
+"[  ab cd\nef  ]" "ab cd\nef"
+1000 2
+2000 6
+abx3 ababab
+4000 12
+upper AB CD
+EF
+false true
+replaced bb cd
+ef
+Some(5000) Some(5)
+6000 12
+x "" 0 y from new 7000
+8000 5 false true Some(9000) Some(6) 10000 1

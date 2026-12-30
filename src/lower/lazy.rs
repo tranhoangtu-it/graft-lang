@@ -14,7 +14,7 @@ use crate::check::{self, chained, given_by, gone_through};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
-use crate::types::{Ty, RANGE};
+use crate::types::Ty;
 
 /// A function in a local that takes a value over, or only looks at it if it is `lent`.
 #[derive(Clone, Copy)]
@@ -190,7 +190,7 @@ fn through(n: &Node) -> &Node {
 }
 
 /// The functions that make a list of another one, value by value.
-const OF_VALUES: [&str; 13] = [
+const OF_VALUES: [&str; 14] = [
     "map",
     "filter",
     "filter_map",
@@ -204,11 +204,13 @@ const OF_VALUES: [&str; 13] = [
     "step_by",
     "enumerate",
     "zip",
+    "chain",
 ];
 
 /// Those that need not see all values, and those that do something for each.
-const ENDS: [&str; 10] = [
-    "find", "find_map", "position", "any", "all", "first", "fold", "for_each", "all_ok", "all_some",
+const ENDS: [&str; 11] = [
+    "find", "find_map", "position", "any", "all", "first", "get", "fold", "for_each", "all_ok",
+    "all_some",
 ];
 
 /// The name of a function of the library that is about lists.
@@ -225,7 +227,7 @@ fn of_list(full: &'static str) -> Option<&'static str> {
 /// How many functions in a chain of calls for lists do something that can be seen, besides
 /// giving a value, and whether one of them comes before a function that need not see all
 /// values.
-fn acting(n: &Node) -> (usize, bool) {
+pub(crate) fn acting(n: &Node) -> (usize, bool) {
     let function = match (n.kind, n.target.get()) {
         (Kind::Call, Some(Ty::Named(full, _))) => list_function(full),
         _ => None,
@@ -233,7 +235,10 @@ fn acting(n: &Node) -> (usize, bool) {
     let Some(function) = function.filter(|f| OF_VALUES.contains(f) || ENDS.contains(f)) else {
         return (0, false);
     };
-    let (count, is_cut) = n.kids.first().map_or((0, false), acting);
+    let (mut count, is_cut) = n.kids.first().map_or((0, false), acting);
+    if matches!(function, "zip" | "chain") {
+        count += n.kids.get(1).map_or(0, |other| acting(other).0);
+    }
     let own = n.kids[1..].iter().filter(|k| check::acts(k)).count();
     let may_stop = matches!(
         function,
@@ -247,6 +252,7 @@ fn acting(n: &Node) -> (usize, bool) {
             | "any"
             | "all"
             | "first"
+            | "get"
             | "all_ok"
             | "all_some"
     );
@@ -390,7 +396,7 @@ impl<'a> Lowerer<'a> {
                 return Ok(Lazy::Next { symbol, at });
             }
         }
-        if ty == RANGE {
+        if ty.is_range() {
             let spot = self.spot(n)?;
             let words = self.steady_place(spot.place).words(3);
             let [x, left] = [self.word_local(), self.word_local()];

@@ -1,0 +1,7 @@
+Some(8) None
+Ok(4) Err("NEG")
+Ok(101) Err("e")
+[Some(1), Some(2), Some(3)] [Ok(1), Ok(2)]
+4
+Ok(101)
+0
