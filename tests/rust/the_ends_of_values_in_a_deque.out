@@ -1,0 +1,87 @@
+[D(12), D(11), D(10), D(0), D(1), D(2)]
+drop 12
+drop 11
+drop 10
+drop 0
+drop 1
+drop 2
+--
+drop 1
+drop 2
+cut 4
+drop 12
+drop 11
+drop 10
+drop 0
+--
+drop 12
+drop 11
+drop 10
+drop 0
+drop 1
+drop 2
+clear 0
+drop 5
+drop 6
+--
+drop 1
+drop 11
+[D(12), D(10), D(0), D(2)]
+drop 12
+drop 10
+drop 0
+drop 2
+--
+took D(11)
+drop 11
+[D(10), D(12), D(77), D(0), D(1), D(2)]
+drop 10
+drop 12
+drop 77
+drop 0
+drop 1
+drop 2
+--
+[D(10), D(0), D(1), D(2), D(12), D(11)]
+[D(10), D(0), D(1)] [D(2), D(12), D(11)]
+drop 2
+drop 12
+drop 11
+drop 10
+drop 0
+drop 1
+--
+[D(11), D(10)]
+drop 11
+drop 10
+drop 12
+drop 0
+drop 1
+drop 2
+--
+7
+drop 12
+drop 11
+drop 10
+drop 0
+drop 1
+drop 2
+--
+drop 12
+drop 11
+drop 10
+drop 0
+drop 1
+drop 2
+popped
+drop 12
+drop 11
+drop 10
+drop 0
+drop 1
+drop 2
+D(2)
+drop 2
+D(1)
+drop 1
+drop 3

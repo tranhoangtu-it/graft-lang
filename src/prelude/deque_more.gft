@@ -1,37 +1,53 @@
-// More functions of `deque` that Rust has as well. They make the list anew.
+// More functions of `deque` that Rust has as well. They work on all elements in one list.
+
+// All elements in one list, which leaves the deque empty until they are put back.
+fn __all_of<T>(d: &mut deque<T>) -> vec<T> {
+    make_contiguous(d);
+    take(&mut d.back)
+}
 
 // Takes the element at `i` out, if there is one.
 fn remove<T>(d: &mut deque<T>, i: i64) -> option<T> {
     if i < 0 || i >= len(d) {
         return none;
     }
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     let x = all.remove(i);
-    *d = to_deque(all);
+    d.back = all;
     some(x)
 }
 
 fn insert<T>(d: &mut deque<T>, i: i64, x: T, __line: i64, __site: i64) {
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     all.insert(i, x);
-    *d = to_deque(all);
+    d.back = all;
 }
 
 fn swap<T>(d: &mut deque<T>, i: i64, j: i64, __line: i64, __site: i64) {
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     all.swap(i, j);
-    *d = to_deque(all);
+    d.back = all;
 }
 
 fn retain<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) {
-    let mut all = to_vec(d);
-    all.retain(|x| wanted(x));
-    *d = to_deque(all);
+    // Those that stay change places with the ones that go, as in Rust, which says in which
+    // order these end.
+    let mut kept = 0;
+    for i in 0..len(d) {
+        if wanted(d[i]) {
+            if i != kept {
+                make_contiguous(d).swap(kept, i);
+            }
+            kept += 1;
+        }
+    }
+    truncate(d, kept);
 }
 
 fn truncate<T>(d: &mut deque<T>, count: i64) {
-    while len(d) > max(count, 0) {
-        d.pop_back();
+    // What goes ends in the order it stands in.
+    if len(d) > max(count, 0) {
+        make_contiguous(d).truncate(count);
     }
 }
 
@@ -43,30 +59,31 @@ fn resize<T>(d: &mut deque<T>, count: i64, x: T) {
 }
 
 fn rotate_left<T>(d: &mut deque<T>, n: i64, __line: i64, __site: i64) {
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     all.rotate_left(n);
-    *d = to_deque(all);
+    d.back = all;
 }
 
 fn rotate_right<T>(d: &mut deque<T>, n: i64, __line: i64, __site: i64) {
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     all.rotate_right(n);
-    *d = to_deque(all);
+    d.back = all;
 }
 
 fn drain<T>(d: &mut deque<T>, r: range, __line: i64, __site: i64) -> vec<T> {
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     let gone = all.drain(r);
-    *d = to_deque(all);
+    d.back = all;
     gone
 }
 
 // The elements from `i` on, which are no longer in the deque then.
 fn split_off<T>(d: &mut deque<T>, i: i64, __line: i64, __site: i64) -> deque<T> {
-    let mut all = to_vec(d);
-    let rest = all.split_off(i);
-    *d = to_deque(all);
-    to_deque(rest)
+    let mut all = __all_of(d);
+    let mut rest = new_deque();
+    rest.back = all.split_off(i);
+    d.back = all;
+    rest
 }
 
 // All elements in one list, from the first to the last.
@@ -153,9 +170,9 @@ fn swap_remove_back<T>(d: &mut deque<T>, i: i64) -> option<T> {
     if i < 0 || i >= len(d) {
         return none;
     }
-    let mut all = to_vec(d);
+    let mut all = __all_of(d);
     let x = all.swap_remove(i);
-    *d = to_deque(all);
+    d.back = all;
     some(x)
 }
 

@@ -143,12 +143,12 @@ fn __btree_set_part<T>(s: &BTreeSet<T>, from: (i64, i64), to: (i64, i64)) -> vec
 
 // The values from `from` on up to `to`, which is not among them.
 fn range_to<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
-    __btree_ends(from, to, false);
+    __btree_ends(len(s.items), from, to, false);
     __btree_set_part(s, __btree_cut(s.items, from, false), __btree_cut(s.items, to, false))
 }
 
 fn range_through<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
-    __btree_ends(from, to, false);
+    __btree_ends(len(s.items), from, to, false);
     __btree_set_part(s, __btree_cut(s.items, from, false), __btree_cut(s.items, to, true))
 }
 
@@ -245,11 +245,11 @@ fn range_after<T>(s: &BTreeSet<T>, from: &T) -> vec<T> {
 }
 
 fn range_between<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
-    __btree_ends(from, to, true);
+    __btree_ends(len(s.items), from, to, true);
     __btree_set_part(s, __btree_cut(s.items, from, true), __btree_cut(s.items, to, false))
 }
 
 fn range_after_through<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
-    __btree_ends(from, to, false);
+    __btree_ends(len(s.items), from, to, false);
     __btree_set_part(s, __btree_cut(s.items, from, true), __btree_cut(s.items, to, true))
 }

@@ -506,6 +506,9 @@ impl Parser {
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
                     w if handles::is_hint(w) => self.keeps_stars = true,
+                    w if w.ends_with("Occupied") || w.ends_with("_entry") => {
+                        self.has_entries = true
+                    }
                     w if super::maps::MATTERS_FOR.iter().any(|f| w.ends_with(f)) => counts = true,
                     w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),
                 },

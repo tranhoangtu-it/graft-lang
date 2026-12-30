@@ -211,6 +211,10 @@ fn inside(name: &str) -> &str {
         "cell::",
         "rc::",
         "time::",
+        "collections::hash_map::",
+        "collections::btree_map::",
+        "hash_map::",
+        "btree_map::",
     ]
     .iter()
     .find_map(|m| name.strip_prefix(m))
@@ -322,6 +326,19 @@ impl Parser {
             // These have the same name here.
             ("RecvError" | "TryRecvError" | "RecvTimeoutError", []) => to(name),
             ("SendError" | "TrySendError", [_]) => to(name),
+            // The first argument says that the map is lent as long as the entry is there.
+            (_, [key, value]) => {
+                let own = match crate::defs::last_part(name) {
+                    "Entry" => "std::Entry",
+                    "OccupiedEntry" => "std::OccupiedEntry",
+                    "VacantEntry" => "std::VacantEntry",
+                    _ => return None,
+                };
+                Some(Ty::with_args(
+                    own,
+                    &[Ty::Ref(value.leak(), true), *key, *value],
+                ))
+            }
             (_, []) => Some(Ty::with_args("atomic", &[atomic_kind(name)?])),
             _ => None,
         };
@@ -394,6 +411,24 @@ impl Parser {
         );
     }
 
+    /// Whether a value is the place of an entry of a map or of what an `Option` holds, which a
+    /// function of the library lends.
+    fn gives_entry(&self, n: &Node) -> bool {
+        const LENDS: [&str; 9] = [
+            ".or_insert",
+            ".or_insert_with",
+            ".or_insert_with_key",
+            ".or_default",
+            ".modify_or_insert",
+            ".modify_or_insert_with",
+            ".get_or_insert",
+            ".get_or_insert_with",
+            ".get_or_init",
+        ];
+        let is_of_entry = matches!(n.val.as_str(), ".get" | ".key" | ".insert");
+        n.kind == Kind::Call && (LENDS.contains(&n.val.as_str()) || self.has_entries && is_of_entry)
+    }
+
     /// `*operand`. A borrowed variable stands for the value it borrows, so there is mostly
     /// nothing for the star to say.
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
@@ -408,7 +443,7 @@ impl Parser {
             return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
         }
         // What a function lends is another name for a place; this is what is there.
-        if self.gives_place(&operand) {
+        if self.gives_place(&operand) || self.gives_entry(&operand) && !changes(self.peek()) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
         // `(*x).sin()` is not the `sin` that a trait has for a look at a number, as `x.sin()` is.

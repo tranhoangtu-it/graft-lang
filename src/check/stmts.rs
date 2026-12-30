@@ -862,10 +862,7 @@ impl<'s> Checker<'s> {
         // The values of these are only ever looked at.
         let stays = matches!(
             ty.target(),
-            Ty::Named(
-                "set" | "BTreeSet" | "deque" | "heap" | "BinaryHeap" | "range",
-                _
-            ) | Ty::String
+            Ty::Named("set" | "BTreeSet" | "heap" | "BinaryHeap" | "range", _) | Ty::String
         );
         let mutable = if lent {
             s.kids[0].val == "&mut"

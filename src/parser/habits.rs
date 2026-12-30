@@ -9,7 +9,6 @@ use crate::types::{Ty, Whole, I128, LIBRARY_TYPES, U128};
 use super::bounds;
 use super::changes::{self, lent, place_of};
 use super::elements;
-use super::flat;
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -97,7 +96,7 @@ pub(super) fn taking(name: &str, count: usize) -> &str {
 }
 
 /// `.greatest().unwrap()` is `.max()`.
-fn without_option(n: &Node) -> Option<&'static str> {
+pub(super) fn without_option(n: &Node) -> Option<&'static str> {
     let mut known = OF_SOME.iter();
     let known = known.find(|(_, count, some)| n.val == *some && n.kids.len() == *count)?;
     (n.kind == Kind::Call).then_some(known.0)
@@ -742,12 +741,6 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         Ok(done) => return done,
         Err(args) => args,
     };
-    if name == "flat_map" {
-        args = match flat::of_options(args) {
-            Ok(args) => return call(".filter_map", args),
-            Err(args) => args,
-        };
-    }
     let on = |kind: Kind, val: &str, count: usize| {
         args[0].kind == kind && inner == val && args[0].kids.len() == count
     };

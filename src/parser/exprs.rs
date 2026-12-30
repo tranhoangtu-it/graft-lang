@@ -488,6 +488,11 @@ impl Parser {
         if let Some(list) = &places_in {
             elements::by_position_alone(name, &mut kids, list);
         }
+        let is_own = |f: &str| self.beside.gives.iter().any(|own| own == f);
+        let (name, kids) = match name {
+            "flat_map" => super::flat::of_options(kids, &is_own),
+            _ => (name, kids),
+        };
         let mut n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));
@@ -495,6 +500,8 @@ impl Parser {
             }
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
+            // That of a `Formatter`, unless the program has one.
+            "pad" if is_own(name) => Node::new(Kind::Call, ".pad", kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
             // The list goes away with what is done to it, which can show.
             "into_iter" if self.beside.ends && is_place && *self.peek() == T::Dot => {

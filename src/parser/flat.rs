@@ -4,7 +4,7 @@
 
 use crate::ast::{Kind, Node};
 
-use super::habits::call;
+use super::habits::{call, without_option};
 
 /// What is there or not, going by what the value is written as.
 #[derive(Clone, Copy, PartialEq)]
@@ -13,9 +13,9 @@ enum Gives {
     Result,
 }
 
-/// The functions of Rust that give an `Option`, but for those with a name that a type of the
-/// program can well have a function of: about these the checker knows more.
-const OPTIONS: [&str; 7] = [
+/// The functions of Rust that give an `Option`. Those that give an element of a chain have names
+/// of their own here, which `without_option` knows.
+const OPTIONS: [&str; 23] = [
     ".ok",
     ".err",
     ".to_digit",
@@ -23,10 +23,30 @@ const OPTIONS: [&str; 7] = [
     ".strip_suffix",
     ".then",
     ".then_some",
+    ".first",
+    ".last",
+    ".get",
+    ".find",
+    ".find_map",
+    ".position",
+    ".rposition",
+    ".split_once",
+    ".rsplit_once",
+    ".pop",
+    ".next",
+    ".nth",
+    ".max",
+    ".min",
+    ".max_by_key",
+    ".min_by_key",
 ];
 
+/// Functions of a character that give several, one by one, and here a text.
+const TEXTS: [&str; 3] = [".escape_default", ".escape_unicode", ".escape_debug"];
 /// Functions that give what they are called on with another value in it.
-const SAME: [&str; 6] = [
+const SAME: [&str; 8] = [
+    ".copied",
+    ".cloned",
     ".map",
     ".and_then",
     ".or_else",
@@ -35,8 +55,22 @@ const SAME: [&str; 6] = [
     ".map_err",
 ];
 
-fn gives(n: &Node) -> Option<Gives> {
+/// Whether it makes a difference here if a type of the program has a function of this name.
+pub(super) fn looks_at(name: &str) -> bool {
+    let is_one = |known: &[&str]| known.iter().any(|f| f[1..] == *name);
+    matches!(name, "pad" | "parse" | "try_into")
+        || name.starts_with("checked_")
+        || name.starts_with("try_")
+        || is_one(&OPTIONS)
+        || is_one(&SAME)
+        || is_one(&TEXTS)
+}
+
+/// `is_own` says whether a type of the program has a function of this name.
+fn gives(n: &Node, is_own: &dyn Fn(&str) -> bool) -> Option<Gives> {
+    let gives = |n: &Node| gives(n, is_own);
     match (n.kind, n.val.as_str()) {
+        (Kind::Call, name) if name.strip_prefix('.').is_some_and(is_own) => None,
         (Kind::Block, _) => gives(n.kids.last()?),
         (Kind::If, _) => n.kids.get(1..)?.iter().find_map(gives),
         (Kind::Match, _) => n
@@ -47,15 +81,21 @@ fn gives(n: &Node) -> Option<Gives> {
         (Kind::Var, "none") | (Kind::Call, "some") => Some(Gives::Option),
         (Kind::Call, "ok" | "err" | ".parse" | ".try_into") => Some(Gives::Result),
         (Kind::Call, name) if name.starts_with(".try_") && n.kids.len() == 1 => Some(Gives::Result),
-        (Kind::Call, name) if name.ends_with("::parsed") => Some(Gives::Result),
+        (Kind::Call, name) if name.ends_with("::parsed") || is_tried(name) => Some(Gives::Result),
         (Kind::Call, name) if SAME.contains(&name) => gives(&n.kids[0]),
         (Kind::Call, name) if OPTIONS.contains(&name) || name.starts_with(".checked_") => {
             Some(Gives::Option)
         }
+        (Kind::Call, _) if without_option(n).is_some() => Some(Gives::Option),
         _ => None,
     }
 }
 
+/// `u8::try_from`, of a kind of number.
+fn is_tried(name: &str) -> bool {
+    let of = name.strip_suffix("::try_from");
+    of.is_some_and(|of| of.starts_with(|c: char| c.is_ascii_lowercase()))
+}
 /// The same value where it is a `Result`, as an `Option`.
 fn without_error(mut n: Node) -> Node {
     match n.kind {
@@ -78,17 +118,42 @@ fn without_error(mut n: Node) -> Node {
     n
 }
 
-/// The arguments of `filter_map` for those of a `flat_map` whose function gives an `Option` or a
-/// `Result`, as far as that can be seen.
-pub(super) fn of_options(mut args: Vec<Node>) -> Result<Vec<Node>, Vec<Node>> {
+/// The function that a `flat_map` is here, with its arguments: `filter_map` if what it calls
+/// gives an `Option` or a `Result`, as far as that can be seen.
+pub(super) fn of_options(
+    mut args: Vec<Node>,
+    is_own: &dyn Fn(&str) -> bool,
+) -> (&'static str, Vec<Node>) {
     let function = args.get(1).filter(|f| f.kind == Kind::Lambda);
-    match function.and_then(|f| gives(f.kids.last()?)) {
-        None => return Err(args),
+    // `|x| x`
+    let gives_itself = |f: &Node| match &f.kids[..] {
+        [one, body] => matches!(&body.kids[..], [x] if x.kind == Kind::Var && x.val == one.val),
+        _ => false,
+    };
+    if function.is_some_and(gives_itself) {
+        args.truncate(1);
+        return ("flatten", args);
+    }
+    let Some(body) = function.and_then(|f| f.kids.last()) else {
+        return ("flat_map", args);
+    };
+    let found = gives(body, is_own);
+    let last = body.kids.last();
+    let is_text = |n: &Node| n.kind == Kind::Call && TEXTS.contains(&n.val.as_str());
+    if last.is_some_and(|n| is_text(n) && !is_own(&n.val[1..])) {
+        let body = args[1].kids.last_mut();
+        if let Some((body, text)) = body.and_then(|b| b.kids.pop().map(|text| (b, text))) {
+            let span = text.span;
+            body.kids.push(call(".chars", vec![text]).at(span));
+        }
+    }
+    match found {
+        None => return ("flat_map", args),
         Some(Gives::Option) => {}
         Some(Gives::Result) => {
             let body = args[1].kids.pop().map(without_error);
             args[1].kids.extend(body);
         }
     }
-    Ok(args)
+    ("filter_map", args)
 }

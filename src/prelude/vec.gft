@@ -246,9 +246,15 @@ fn __swap(a: i64, b: i64, bytes: i64) {
 }
 
 fn reverse<T>(v: &mut [T]) {
+    __turn(v, 0, len(v));
+}
+
+// Turns the elements from `from` up to but without `to` round.
+fn __turn<T>(v: &mut [T], from: i64, to: i64) {
     let step = __stride(v);
-    let mut low = __word(v) + 8;
-    let mut high = low + (len(v) - 1) * step;
+    let base = __word(v) + 8;
+    let mut low = base + from * step;
+    let mut high = base + (to - 1) * step;
     while low < high {
         __swap(low, high, step);
         low += step;
@@ -857,10 +863,14 @@ fn resize<T>(v: &mut vec<T>, n: i64, x: T) {
 
 // Lets the first `n` elements change places with the rest.
 fn rotate_left<T>(v: &mut [T], n: i64, __line: i64, __site: i64) {
-    let (first, rest) = split_at(v, n);
-    for i, x in chain(rest, first) {
-        v[i] = x;
+    let len = len(v);
+    if n < 0 || n > len {
+        __index_error(n, len, __line, __site);
     }
+    // Each part turned round, and then all of it: no element is copied.
+    __turn(v, 0, n);
+    __turn(v, n, len);
+    __turn(v, 0, len);
 }
 
 fn rotate_right<T>(v: &mut [T], n: i64, __line: i64, __site: i64) {
