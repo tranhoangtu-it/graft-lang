@@ -53,6 +53,10 @@ fn says_variants(toks: &[Token]) -> bool {
             || matches!(before, Some(T::LParen | T::Comma))
                 && matches!(after, Some(T::RParen | T::Comma))
     };
+    let is_variant = |name: &str, i: usize| {
+        let can_be_type = matches!(name, "Some" | "Ok" | "Err");
+        is_variant_for_sure(name) && (!can_be_type || is_value(i))
+    };
     for (i, t) in toks.iter().enumerate() {
         match &t.t {
             T::Enum => (open, in_enum) = (0, true),
@@ -61,11 +65,7 @@ fn says_variants(toks: &[Token]) -> bool {
                 open -= 1;
                 in_enum = open > 0;
             }
-            T::Ident(w) if !in_enum && is_variant_for_sure(w) => {
-                if !matches!(w.as_str(), "Some" | "Ok" | "Err") || is_value(i) {
-                    return true;
-                }
-            }
+            T::Ident(w) if !in_enum && is_variant(w, i) => return true,
             _ => {}
         }
     }
