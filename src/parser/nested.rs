@@ -29,6 +29,10 @@ const ALWAYS: [&str; 16] = [
     "Iterator", "ToString", "Clone", "Default", "Into",
 ];
 
+/// Functions of Rust's library that programs often have as well. Another file can have one, which
+/// is seen from a module.
+pub(super) const OFTEN_OWN: [&str; 4] = ["max", "min", "replace", "take"];
+
 /// The beginning of a mark. A file with this in a name of its own gets the other one.
 const MARKS: [&str; 2] = ["__in", "__of"];
 
@@ -301,6 +305,8 @@ impl Look {
                     }
                 }
                 T::Ident(w) => match w.as_str() {
+                    // Everything is visible everywhere.
+                    "pub" => look.is_out[i..behind_visibility(toks, i)].fill(true),
                     "impl" if begins_item(toks, i) => next = Around::Type,
                     "trait" if word(toks.get(i + 1)).is_some() => {
                         look.declares(toks, i, i + 1, around, current);
@@ -398,6 +404,17 @@ impl Look {
         self.modules.all[module].imports.extend(all);
         end + 1
     }
+}
+
+/// Where what follows a `pub` or `pub(crate)` at `at` starts.
+fn behind_visibility(toks: &[Token], at: usize) -> usize {
+    let is_place = toks.get(at + 2).is_some_and(|t| t.t == T::In)
+        || word(toks.get(at + 2)).is_some_and(|w| HERE.contains(&w));
+    if toks.get(at + 1).is_none_or(|t| t.t != T::LParen) || !is_place {
+        return at + 1;
+    }
+    let close = toks[at..].iter().position(|t| t.t == T::RParen);
+    close.map_or(at + 1, |close| at + close + 1)
 }
 
 /// Whether an `impl` at `at` starts a declaration and is no type.
@@ -745,7 +762,9 @@ impl Modules {
     fn written_outside(&self, path: &[String]) -> String {
         let first = path.first().map_or("", String::as_str);
         let is_known = |m: &Module| m.inside.contains_key(first) || m.declared.contains_key(first);
-        let is_hidden = path.len() == 1 && !self.file.is_empty() && ALWAYS.contains(&first);
+        let is_always = path.len() == 1 && !self.file.is_empty() && ALWAYS.contains(&first);
+        // What the modules around the file have is seen first, and is not known here.
+        let is_hidden = is_always || self.file.len() > 1 && self.file[0] != first;
         // What is at the root of the program is what a path from there means.
         let own = usize::from(self.file.is_empty());
         match self.all[own..].iter().any(is_known) || is_hidden {
@@ -771,7 +790,9 @@ impl Modules {
             // The library is meant, although the program has this name too.
             Meaning::OfRust(path) => {
                 let is_own = |m: &Module| m.declared.contains_key(name.as_str());
-                if parts.len() > 1 || path.last() != Some(name) || !self.all.iter().any(is_own) {
+                let is_often = !self.file.is_empty() && OFTEN_OWN.contains(&name.as_str());
+                let can_be_own = is_often || self.all.iter().any(is_own);
+                if parts.len() > 1 || path.last() != Some(name) || !can_be_own {
                     return None;
                 }
                 path.join("::")
@@ -903,10 +924,11 @@ impl Modules {
         path.extend(there[skip..].iter().map(String::as_str));
         path.push(name);
         let first = path[0];
-        // What is called so in this module, or everywhere, is seen first.
+        // What is called so in this module or one around it, or everywhere, is seen first.
+        let around = std::iter::successors(Some(module), |m| self.all[*m].parent);
+        let mut around = around.filter(|m| *m != 0 || !self.file.is_empty());
         let is_hidden = !is_inside
-            && (self.has(module, first)
-                || self.all[module].inside.contains_key(first)
+            && (around.any(|m| self.has(m, first) || self.all[m].inside.contains_key(first))
                 || path.len() == 1 && ALWAYS.contains(&first));
         match is_hidden {
             true => format!("crate::{}", path.join("::")),

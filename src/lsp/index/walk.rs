@@ -249,14 +249,22 @@ impl<'a> Walker<'a> {
         let parts: Vec<&str> = written.split("::").collect();
         let whole: Vec<&str> = full.split("::").collect();
         for (j, part) in parts.iter().enumerate() {
-            let Some(at) = self.claim(part, from, to) else {
+            let is_last = j + 1 == parts.len();
+            let mut at = self.claim(part, from, to);
+            if at.is_none() && is_last {
+                // `use shapes::area as size;`
+                let other = self.imported.iter().find(|(_, of)| of == full);
+                let other = other.map(|(name, _)| name.clone());
+                at = other.and_then(|name| self.claim(&name, from, to));
+            }
+            let Some(at) = at else {
                 continue;
             };
             let Some(i) = (whole.len() + j).checked_sub(parts.len()) else {
                 continue;
             };
             let prefix = whole.get(..=i).unwrap_or_default().join("::");
-            let key = match j + 1 == parts.len() {
+            let key = match is_last {
                 true => self.key_of(&prefix),
                 false if self.sigs.type_def(&prefix).is_some() => Key::Item(prefix),
                 false => Key::Module(prefix),

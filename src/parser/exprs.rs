@@ -1199,7 +1199,9 @@ impl Parser {
         let through_module = module.starts_with(|c: char| c.is_ascii_lowercase())
             && !crate::types::BUILTIN_TYPES.contains(&module);
         let is_plain = call.kind == Kind::Call && !call.val.contains([':', '.']);
-        if through_module && is_plain && self.functions.contains(&call.val) {
+        // In a module the one of another file can be seen as well.
+        let is_often = self.in_module && super::nested::OFTEN_OWN.contains(&&*call.val);
+        if through_module && is_plain && (is_often || self.functions.contains(&call.val)) {
             call.val = format!("std::{}", call.val);
         }
         call

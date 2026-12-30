@@ -167,8 +167,11 @@ pub(super) struct Found {
     pub(super) tests: Vec<u32>,
 }
 
-/// Leaves out the ways of Rust to declare modules and tests.
-pub(super) fn unwrap(toks: &mut Vec<Token>) -> Found {
+/// Leaves out the ways of Rust to declare modules and tests. `file` is the module the file is.
+pub(super) fn unwrap(toks: &mut Vec<Token>, file: &str) -> Found {
+    // What such a file imports can be hidden by what the modules around it have.
+    let is_inner = file.contains("::");
+    let mut is_of_rust = false;
     let mut found = Found::default();
     let mut has_any = false;
     let mut has_mod = false;
@@ -176,11 +179,20 @@ pub(super) fn unwrap(toks: &mut Vec<Token>) -> Found {
         match &t.t {
             T::Hash => has_any = true,
             T::Ident(w) if w == "mod" => (has_any, has_mod) = (true, true),
+            T::Ident(w) if w == "use" && !file.is_empty() => {
+                let path = toks.get(i + 1).map(|t| &t.t);
+                is_of_rust = matches!(path, Some(T::Ident(p)) if p.starts_with("std"));
+            }
+            T::Semi => is_of_rust = false,
+            T::Ident(w) if is_of_rust && w.ends_with(['x', 'n', 'e']) => {
+                let own = w.rsplit("::").next().unwrap_or(w);
+                found.has_modules |= super::nested::OFTEN_OWN.contains(&own);
+            }
             T::Ident(w) if w.starts_with(['s', 'c']) && super::nested::is_from_here(w) => {
                 let is_import = i
                     .checked_sub(1)
                     .is_some_and(|b| is_word(toks.get(b), "use"));
-                found.has_modules |= !is_import;
+                found.has_modules |= !is_import || is_inner;
             }
             _ => {}
         }

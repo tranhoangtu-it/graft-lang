@@ -306,6 +306,7 @@ fn parse_with(
     p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
     p.keeps_stars = beside.stars;
     p.beside = beside;
+    p.in_module = !module.is_empty();
     p.look_ahead();
     if !p.beside.library {
         p.acting = late::acting(&p.toks);
@@ -377,7 +378,7 @@ fn read_as_rust(
     module: &str,
     is_alone: bool,
 ) -> (Option<nested::Modules>, Vec<SyntaxError>) {
-    let found = modules::unwrap(toks);
+    let found = modules::unwrap(toks, module);
     let mut inside = None;
     // Without its file nobody can tell what a path of an item leads to; it stays as it is.
     if found.has_modules && !is_alone {
@@ -685,6 +686,8 @@ struct Parser {
     ends: Option<Ty>,
     /// The names of the functions of the file: `std::cmp::max` is never one of them.
     functions: Vec<String>,
+    /// The file is a module, or a part of one.
+    in_module: bool,
 }
 
 impl Parser {
@@ -783,6 +786,7 @@ impl Parser {
             for_thread: false,
             ends: None,
             functions: Vec::new(),
+            in_module: false,
         }
     }
 
@@ -821,6 +825,7 @@ impl Parser {
             has_channels: self.has_channels,
             has_cells: self.has_cells,
             functions: mem::take(&mut self.functions),
+            in_module: self.in_module,
             acting: mem::take(&mut self.acting),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };

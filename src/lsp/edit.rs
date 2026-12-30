@@ -382,11 +382,24 @@ pub fn rename(proj: &Proj, file: usize, offset: usize, new: &str) -> Result<Stri
         return Ok("{\"changes\":{}}".to_string());
     }
     let mut places: BTreeMap<usize, Vec<(u32, u32, String)>> = BTreeMap::new();
+    // `use shapes::area as size;`: where it is called `size`, it stays that.
+    let own = match &key {
+        Key::Item(full) | Key::Module(full) => full.rsplit("::").next(),
+        _ => None,
+    };
+    if let (Some(own), Some(old)) = (own, old.filter(|old| own.is_some_and(|own| own != *old))) {
+        return Err(format!(
+            "`{old}` is another name for `{own}` here; change the `use` that gives it"
+        ));
+    }
     for o in index.of_key(&key) {
         let text = proj.text(o.file as usize);
         let was = text
             .get(o.start as usize..o.end as usize)
             .unwrap_or_default();
+        if own.is_some_and(|own| own != was) {
+            continue;
+        }
         let with = match o.short {
             Short::No => new.to_string(),
             Short::Field => format!("{new}: {was}"),
