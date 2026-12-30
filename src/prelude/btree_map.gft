@@ -394,8 +394,9 @@ fn __show_btree_map<K, V>(out: i64, m: &BTreeMap<K, V>) -> i64 {
 }
 
 // Changes the value under a key, or adds one if there is none.
-fn modify_or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, change: fn(&mut V), value: V) {
-    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value); }
+fn modify_or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, change: fn(&mut V), value: V) -> &mut V {
+    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(clone(key), value); }
+    &mut m[key]
 }
 
 fn modify_or_insert_with<K, V>(
@@ -403,8 +404,9 @@ fn modify_or_insert_with<K, V>(
     key: K,
     change: fn(&mut V),
     value: fn() -> V,
-) {
-    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value()); }
+) -> &mut V {
+    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(clone(key), value()); }
+    &mut m[key]
 }
 
 // Moves all entries of another map into this one.

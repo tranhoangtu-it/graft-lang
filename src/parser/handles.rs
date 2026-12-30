@@ -44,6 +44,12 @@ const IMPORTED: [(&str, &str); 7] = [
     ("swap", "exchange"),
 ];
 
+/// Whether a word of a file is a type whose value changes although it is only lent.
+pub(super) fn is_cell(word: &str) -> bool {
+    let types = ["Cell", "Mutex", "RwLock", "cell", "mutex", "rwlock"];
+    word.ends_with(['l', 'x', 'k']) && types.iter().any(|t| word.ends_with(t))
+}
+
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.
 pub(super) fn is_hint(word: &str) -> bool {
     let ends = [

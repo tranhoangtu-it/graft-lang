@@ -447,9 +447,15 @@ impl Parser {
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         let mut init = lent_if(lends, init);
         // `let n = *m.entry(k).or_default();`: the number that is there now.
-        if is_there && *self.peek() == T::Semi && habits::gives_entry(&init) {
+        if is_there && *self.peek() == T::Semi {
             let span = init.span;
-            init = habits::call(".clone", vec![init]).at(span);
+            // The star is kept where there are handles.
+            let has_star = init.kind == Kind::Unary && init.val == "*";
+            let place = if has_star { &init.kids[0] } else { &init };
+            if habits::gives_entry(place) {
+                let place = if has_star { init.kids.remove(0) } else { init };
+                init = habits::call(".clone", vec![place]).at(span);
+            }
         }
         self.not_too_early(&init)?;
         self.default_for = outer;
@@ -972,6 +978,11 @@ impl Parser {
             }
         }
         let (names, items) = changes::changed_in_loop(names, items);
+        let is_own = self.functions.iter().any(|f| f == "values");
+        let (names, items) = match self.has_cells && !is_own {
+            true => changes::values_in_loop(names, items),
+            false => (names, items),
+        };
         let inclusive = *self.peek() == T::DotDotEq;
         let has_readers = self.sockets || !self.readers.is_empty();
         if has_readers && !inclusive && !names.contains(['(', ',']) {

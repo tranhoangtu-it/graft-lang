@@ -560,6 +560,8 @@ struct Parser {
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
     has_channels: bool,
+    /// The file has something that changes although it is only lent.
+    has_cells: bool,
     /// The arguments of `spawn` are read.
     for_thread: bool,
     /// The type of the ends of the channel that was read last: `channel::<i64>()`.
@@ -635,6 +637,7 @@ impl Parser {
             keeps_stars: false,
             imported: Vec::new(),
             has_channels: false,
+            has_cells: false,
             for_thread: false,
             ends: None,
             functions: Vec::new(),
@@ -670,6 +673,7 @@ impl Parser {
             keeps_stars: self.keeps_stars,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
+            has_cells: self.has_cells,
             functions: mem::take(&mut self.functions),
             acting: mem::take(&mut self.acting),
             ..Parser::new(mem::take(&mut self.toks), self.file)

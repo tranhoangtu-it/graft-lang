@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node};
 use crate::names;
 
-use super::habits::call;
+use super::habits::{call, is_place};
 
 /// `&mut place`
 pub(super) fn lent(place: Node) -> Node {
@@ -197,6 +197,24 @@ pub(super) fn for_each_place(name: &str, items: &Node, body: &Node) -> Option<No
         alone(body)
     });
     Some(alone(Node::new(Kind::Block, "", each.collect()).at(span)))
+}
+
+/// `for c in map.values()` where something in `c` can change although it is only lent: the
+/// values where they are, and not a list of copies.
+pub(super) fn values_in_loop(names: String, mut items: Node) -> (String, Node) {
+    let is_values = items.kind == Kind::Call && items.val == ".values" && items.kids.len() == 1;
+    if !is_values || names::parts(&names).is_none() && names.contains(',') {
+        return (names, items);
+    }
+    let map = place_of(items.kids.remove(0));
+    let items = match is_place(&map) {
+        true => {
+            let span = map.span;
+            Node::new(Kind::Ref, "&", vec![map]).at(span)
+        }
+        false => map,
+    };
+    (format!("(_, {names})"), items)
 }
 
 /// The names and the list of a loop that changes what is in it.

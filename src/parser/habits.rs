@@ -864,6 +864,19 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".is_ascii_digit", args)
         }
         "is_digit" if count == 2 => call(".is_some", vec![call(".to_digit", args)]),
+        // `m.entry(k).and_modify(change).and_modify(more)` is one change after the other.
+        "and_modify"
+            if count == 2
+                && on(Kind::Call, ".and_modify", 2)
+                && are_for_the_same(&args[0].kids[1], &args[1]) =>
+        {
+            let more = args.pop().and_then(|mut f| f.kids.pop());
+            let mut both = args.swap_remove(0);
+            if let Some(body) = both.kids[1].kids.last_mut() {
+                body.kids.extend(more.map(|b| b.kids).unwrap_or_default());
+            }
+            both
+        }
         // `m.entry(k).and_modify(change).or_insert(value)`
         "or_default" | "or_insert" | "or_insert_with"
             if on(Kind::Call, ".and_modify", 2) && args[0].kids[0].val == ".entry" =>
@@ -898,6 +911,19 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         }
         _ => call(&format!(".{name}"), args),
     }
+}
+
+/// Whether two lambdas are blocks for one parameter of the same name, so that they can be one.
+fn are_for_the_same(a: &Node, b: &Node) -> bool {
+    let is_plain =
+        |f: &Node| f.kind == Kind::Lambda && f.kids.len() == 2 && f.kids[1].kind == Kind::Block;
+    let declares = |f: &Node| {
+        let steps = f.kids[1].kids.iter();
+        steps
+            .clone()
+            .any(|s| matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple))
+    };
+    is_plain(a) && is_plain(b) && a.kids[0].val == b.kids[0].val && !declares(a)
 }
 
 /// Functions that change nothing about what they are called on, whatever that is.
