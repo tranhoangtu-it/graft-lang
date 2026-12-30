@@ -220,8 +220,11 @@ a name with `let`, and a function can end in one, whose result is an `iter<T>`. 
 struct or handed to a function, which take a list or the type with the function `next`. A loop over a
 type that has a function `into_iter` goes through what that gives.
 
-When the functions in a chain for a list do something besides giving a value, such as printing, they
-are called value by value as well, in the order Rust has.
+The functions of a chain for a list are called value by value as well, in the order Rust has.
+`v.iter().map(f).find(g)` calls `f` only until `g` says yes, `rev` calls the functions for the last value
+first, and what a function of a chain is given, as in `skip(n())`, is worked out before the first value is asked for.
+Where nobody can tell the difference, the compiler makes a list for each step, which is as fast. `.len()` asks
+the list and calls nothing, while `.count()` calls the functions for every value.
 
 ## Printing
 
@@ -238,6 +241,13 @@ Braces that are part of the text are written `\{` and `\}`, or doubled in a temp
 follow by their numbers. Beside a type with an `impl Display` of its own, a width, digits, `+` and `#` are for that
 function: `f.pad(text)` keeps to them, and `f.width()`, `f.precision()`, `f.fill()`, `f.sign_plus()` and `f.alternate()` say what
 they are. A function that doesn't ask writes its text as it is, whatever the width.
+
+An `impl Debug` says how `{:?}` and `{:#?}` write a type, also inside of lists, options, maps and other types.
+`f.debug_struct("Name").field("x", &self.x).finish()`, `debug_tuple`, `debug_list`, `debug_set`, `debug_map`,
+`finish_non_exhaustive`, `write!` and `x.fmt(f)` are there for it. In Graft's own words it is the function
+`Name::debug_text(self: &Name) -> string`.
+
+The values of a template are worked out in the order in which they are written, each once, however often the text has them.
 
 Any value can be printed, including lists, maps, structs and enums. `print(a, b, c)` puts a space
 between its values. An `f64` prints as `7` or `7.5`, and inside of another value as `7.0`.
@@ -497,6 +507,12 @@ away: at the end of the scope of its owner, in the opposite order of the declara
 new value takes its place. `drop(x)` lets a value go before that. Such a value has one owner for
 good, so the compiler never adds a copy of it. What `drop` does isn't in the signatures of the
 functions in which a value goes away.
+
+What is made on the way goes when Rust lets it go: the arguments of `print`, `format` and `assert` when those are done,
+what a statement makes when the statement ends, and what the last call of a block without `;` makes after the variables of
+the block. `first`, `last`, `get`, `find`, `filter`, `enumerate`, `rev`, `skip`, `take`, `values`, `max_by_key` and the like
+only look at the elements of a list and leave them where they are, so the list can't change as long as what they gave is used.
+A loop that takes over a list, a map or a set lets each value go with its round.
 
 ```rust
 struct Step { name: string }
@@ -1397,7 +1413,7 @@ the characters that can't be seen by their number, as Rust does, but not the one
 nor the marks of every script.
 
 The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
-`names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). A width beside a `dyn` needs its text first:
+`names.len()`. A width beside a `dyn` needs its text first:
 `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
 `{:x}` of a negative one has 16 digits. `{:x?}` is not for lists and tuples. There is no `peek_mut` of a heap and no range
 without a start as a value, `..5`.
@@ -1418,8 +1434,10 @@ lambdas print or change something can't be kept, handed on or returned like that
 A variable that gives its values one by one without an end, such as `v.iter().cycle()` or `(1..).map(f)`,
 answers `next()` and `by_ref()`. A question that stops at the first answer, such as `any`, `find`,
 `position` or `nth`, is for one that ends. When the second side of a `zip` is the shorter one, the first
-side has been asked for one more value, which shows only if it prints or counts; Rust doesn't ask a
-slice or a range for that one.
+side has been asked for one more value, as in Rust, except where it is a list that `into_iter()` takes over.
+The functions of a chain can't be called again for `cycle` when a `move` lambda changes something of its own there, `cmp` can't
+compare two chains whose functions print, and neither can `peekable` look ahead in one: E0408 says so, and
+`let all: Vec<_> = .. .collect();` before it is the answer.
 
 There are no macros of your own, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
