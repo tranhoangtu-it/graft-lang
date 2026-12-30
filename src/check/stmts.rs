@@ -94,12 +94,14 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
-            // `map.entry(key).or_default();` makes the entry that a map lacks.
-            Kind::Ref if e.val == "&mut" => !e.kids.first().is_some_and(|place| {
-                let base = place.kids.first().and_then(|b| b.ty.get());
-                let is_map = matches!(base.map(Ty::target), Some(Ty::Named("map" | "BTreeMap", _)));
-                place.kind == Kind::Index && is_map
-            }),
+            // `m.entry(key).or_default();` adds the entry.
+            Kind::Ref if e.val == "&mut" && looked.is_writable() => {
+                self.freshen(&e.kids[0]);
+                !matches!(
+                    e.kids[0].target.get(),
+                    Some(Ty::Named(super::places::FRESH, _))
+                )
+            }
             // `dbg!(a, b);`
             Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
                 let given = part.kids.first().unwrap_or(part);
@@ -116,7 +118,9 @@ impl<'s> Checker<'s> {
                 let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
-                    !f.effects.is_empty() || f.params.iter().any(changes)
+                    !f.effects.is_empty()
+                        || f.params.iter().any(changes)
+                        || self.changes_unseen(called, &f.params)
                 });
                 !stops && !acts && !looks && !Self::is_of_chains(called)
             }
@@ -131,6 +135,9 @@ impl<'s> Checker<'s> {
         let mutable = x.val == "&mut";
         // `let mut at = &list;`, which can stand for another place later.
         let is_cursor = s.kind == Kind::LetMut;
+        if is_cursor && !mutable && super::lending::gets_part(s, cx) {
+            return self.let_part(s, cx);
+        }
         let is_part = mutable && super::places::is_part(&x.kids[0]);
         if is_part && s.kind != Kind::Let {
             let msg = match is_cursor {
@@ -229,6 +236,48 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// `let mut rest = &list;` or `let mut rest = &list[1..];` where `rest = &rest[1..];` comes
+    /// later.
+    fn let_part<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let written = match s.kids[0].val.as_str() {
+            "_" => None,
+            _ => self.child(s, 0, cx, |c, t, cx| {
+                c.check_type(t, Position::Parameter, cx)
+            }),
+        };
+        let want = match written {
+            Some(Ty::Slice(e, _)) => Some(Ty::Vec(e)),
+            Some(ty) => Some(ty.target()),
+            None => None,
+        };
+        let since = cx.lent.len();
+        let got = self.child(s, 1, cx, |c, x, cx| c.part(x, want, cx));
+        let ty = got.map(|got| Ty::Ref(got.leak(), false));
+        if let Some(ty) = ty {
+            cx.note(s, ty);
+            s.target.set(Ty::named(super::lending::OF_PARTS));
+        }
+        let var = cx.vars.len();
+        let source = Source {
+            mutable: false,
+            decl: None,
+            lender: Some(&s.kids[1]),
+        };
+        self.bind(&s.val, ty, s, source, cx);
+        let Some(at) = cx.path.last().map(|p| p.1).filter(|_| ty.is_some()) else {
+            return;
+        };
+        let held = cx.held.len();
+        let by = format!("`{}`", s.val);
+        Self::hold_lent(since, var, &by, (cx.path.len() - 1, at + 1), cx);
+        let also = self.moves_to(s, cx);
+        for h in &mut cx.held[held..] {
+            h.cursor = Some((var, also.clone()));
+        }
+        cx.cursors.insert(var);
+        cx.part_cursors.insert(var);
+    }
+
     fn let_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         // What stays where it is can still be taken apart to look at the parts.
         let stays = s.kind == Kind::LetTuple && cx.is_lent(&s.kids[1]);
@@ -259,6 +308,7 @@ impl<'s> Checker<'s> {
         });
         let mut ty = match (written, want, got) {
             (true, Some(want), Some(got)) => {
+                cx.goes_where_written(want, got);
                 self.child(s, 1, cx, |c, x, cx| {
                     if !c.goes_into(x, want, got, cx) {
                         // `let counts: [u32; 26] = count(text);`: what a function gives is a
@@ -274,6 +324,9 @@ impl<'s> Checker<'s> {
                         c.mismatch(cx, x, want, got, "initial value");
                     }
                 });
+                if !self.sigs.runtime {
+                    self.has_room_in(&s.kids[1], want, cx);
+                }
                 Some(want)
             }
             (true, want, _) => want,
@@ -285,6 +338,7 @@ impl<'s> Checker<'s> {
             if let Some(known) = self.known.get(&at) {
                 let known = known.map(&mut |t| match t {
                     Ty::Infer(_) => Some(cx.fresh()),
+                    Ty::Unkinded(_) => Some(cx.fresh_unkinded()),
                     _ => None,
                 });
                 cx.unify(open, known);
@@ -386,11 +440,13 @@ impl<'s> Checker<'s> {
                 let since = cx.lent.len();
                 let got = c.value(x, Some(ret), cx);
                 if let Some(got) = got {
+                    cx.goes_where_written(ret, got);
                     let fits = c.goes_into(x, ret, got, cx);
                     if !fits && !c.returns_chain(x, ret, cx.resolve(got), cx) {
                         c.mismatch(cx, x, ret, got, "returned value");
                     }
                 }
+                c.has_room_in(x, ret, cx);
                 if super::lending::has_place(ret) {
                     c.outlive_the_call(x, since, cx);
                 }

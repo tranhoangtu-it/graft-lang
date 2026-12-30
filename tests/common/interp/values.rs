@@ -1,8 +1,10 @@
 //! The values of the reference interpreter, and how they are written and compared.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use super::chains::Chain;
 use super::whole::Whole;
 
 /// One step from a value to a part of it.
@@ -58,6 +60,8 @@ pub enum Val {
     /// In the order the values were added.
     Set(Rc<Vec<Val>>),
     Big(Whole),
+    /// What gives its values when it is asked for them. A copy is the same chain.
+    Chain(Rc<RefCell<Chain>>),
 }
 
 impl Val {
@@ -411,6 +415,7 @@ impl Val {
                 }
                 put(out, "}");
             }
+            Val::Chain(_) => panic!("interpreter: a chain is no text"),
         }
     }
 }

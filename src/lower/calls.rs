@@ -47,10 +47,11 @@ impl<'a> Lowerer<'a> {
         if let Some(values) = self.in_order(n, name)? {
             return Ok(values);
         }
-        // A list that was made on the spot is nobody else's. One behind a lock or in a cell is.
+        // A list that was made on the spot is nobody else's. One that a lock or a `RefCell`
+        // lends still belongs to it.
         let made = n.kids.first().filter(|_| name == "std::vec::to_vec");
-        let made = made.filter(|k| k.kind == Kind::Call && k.ty.behind().is_none());
-        if let Some(list) = made {
+        let is_lent = |k: &Node| k.ty.behind().is_some() || self.gives_place(k);
+        if let Some(list) = made.filter(|k| k.kind == Kind::Call && !is_lent(k)) {
             let ty = self.ty(list)?;
             if ty == self.ty(n)? {
                 return self.value_of(list, ty);

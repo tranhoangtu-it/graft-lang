@@ -200,6 +200,29 @@ fn value_in(hole: &str) -> Option<Node> {
     (is_value && value.comments.is_empty()).then_some(value)
 }
 
+/// The variables that the values between the braces of a text begin with.
+pub(crate) fn shown_names(template: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for part in split(template).unwrap_or_default() {
+        let Raw::Hole(value, how) = part else {
+            continue;
+        };
+        let widths = how.split('$').rev().skip(1);
+        let widths = widths.filter_map(|w| w.rsplit(|c: char| !is_in_name(c)).next());
+        for name in [value.as_str()].into_iter().chain(widths) {
+            let name: String = name.chars().take_while(|c| is_in_name(*c)).collect();
+            if name.starts_with(|c: char| !c.is_ascii_digit()) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+fn is_in_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// Gives every node of a value taken out of a text the place of the text.
 fn placed(mut value: Node, text: &Node) -> Node {
     value.span = text.span;

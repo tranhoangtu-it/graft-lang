@@ -17,7 +17,9 @@ pub(super) fn kept_type(ty: Ty) -> Ty {
 
 /// Whether a function has to run for a value.
 fn needs_a_call(n: &Node) -> bool {
-    let last = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
+    // `atomic::new::<u64>` without its types
+    let name = n.val.split("::<").next().unwrap_or(&n.val);
+    let last = name.rsplit(['.', ':']).next().unwrap_or(name);
     let converts = crate::check::number_type(last).is_some();
     let is_known = matches!(last, "some" | "ok" | "err") || converts;
     let is_function = last.starts_with(|c: char| c.is_ascii_lowercase()) && !is_known;

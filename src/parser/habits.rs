@@ -175,6 +175,11 @@ fn short(name: &str) -> &str {
     }
 }
 
+/// The type with this name that a text is read as without a function of the program.
+fn read_as(name: &str) -> Option<Ty> {
+    whole(name).or_else(|| Ty::parse(name).filter(|t| t.is_scalar()))
+}
+
 /// The type of whole numbers with this name in Rust.
 pub(super) fn whole(name: &str) -> Option<Ty> {
     match name {
@@ -503,13 +508,15 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(call("clone", vec![looked_at(args.swap_remove(0))]));
         }
         ("Rc", "clone", 1) => last,
+        // The only number that becomes a character by this is a `u8`.
+        ("char", "from", 1) => "to_char::<u8>",
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         (_, "default", 0) if whole(owner).is_some() => {
             let ty = whole(owner).unwrap_or(Ty::I64);
             return Ok(call(&format!("empty::<{}>", ty.name()), args));
         }
-        (_, "from_str", 1) if whole(owner).is_some() => {
-            let types = whole(owner).into_iter().collect::<Vec<Ty>>();
+        (_, "from_str", 1) if read_as(owner).is_some() => {
+            let types = read_as(owner).into_iter().collect::<Vec<Ty>>();
             return Ok(method("parse", args, &types));
         }
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
@@ -894,6 +901,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 /// calls it.
 pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
     let (owner, last) = short(name).rsplit_once("::")?;
+    if let Some(reader) = super::said::reader(name) {
+        return Some(function_of(&["x"], |args| method(reader, args, types)));
+    }
     // `std::cmp::max`
     let of_two = OF_TWO.contains(&last);
     if of_two && (owner == "cmp" || owner == "std::cmp") {
@@ -940,12 +950,21 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
         return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
     if of_two {
-        return Some(function_of(&["a", "b"], |args| method(last, args, types)));
+        // `fold(0, u8::wrapping_add)`: the start does not say of what kind it is.
+        let goes_by_kind = last == "pow" || last.contains('_') && !last.ends_with("cmp");
+        return Some(function_of(&["a", "b"], |args| {
+            match whole(owner).filter(|_| goes_by_kind) {
+                Some(_) => function(name, args).unwrap_or_else(|args| call(name, args)),
+                None => method(last, args, types),
+            }
+        }));
     }
+    // What makes a value of the type, which is no method of what it is made of.
+    let makes = matches!(last, "from" | "try_from" | "from_str" | "from_u32");
     Some(function_of(&["x"], |args| {
         match function(name, args.clone()) {
-            Ok(known) if last == "from" => known,
-            _ if converts => call(name, args),
+            Ok(known) if makes => known,
+            _ if converts || makes => call(name, args),
             _ => method(last, args, types),
         }
     }))
@@ -953,7 +972,7 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
 
 /// Functions of numbers and other values that take another one, as in
 /// `v.fold(0.0, f64::max)`.
-const OF_TWO: [&str; 19] = [
+const OF_TWO: [&str; 22] = [
     "max",
     "min",
     "cmp",
@@ -964,6 +983,9 @@ const OF_TWO: [&str; 19] = [
     "powf",
     "atan2",
     "hypot",
+    "copysign",
+    "rem_euclid",
+    "div_euclid",
     "wrapping_add",
     "wrapping_sub",
     "wrapping_mul",
@@ -1303,6 +1325,8 @@ pub(super) fn array_or_list(ty: Ty) -> Ty {
 /// with one place.
 pub(super) fn copied(n: Node) -> Node {
     match n.kind {
+        // A part of a list or of a text is a copy already.
+        Kind::Ref if n.val == "&" && super::changes::is_part(&n.kids[0]) => looked_at(n),
         Kind::Ref if n.val == "&" => {
             let span = n.span;
             call("clone", n.kids).at(span)
@@ -1478,14 +1502,6 @@ impl Parser {
         pairs.any(|w| asks(&w[0].t) && w[1].t == T::LParen)
     }
 
-    /// Whether `n` is a variable that `let it = x.iter();` declared, or a copy of one.
-    pub(super) fn is_iterator(&self, n: &Node) -> bool {
-        match n.kind {
-            Kind::Var => self.iterators.contains(&n.val),
-            Kind::Call if matches!(&*n.val, "clone" | ".clone") => self.is_iterator(&n.kids[0]),
-            _ => false,
-        }
-    }
     /// Whether the variable `name` gives its values one by one here.
     pub(super) fn is_asked(&self, name: &str) -> bool {
         let mut known = self.one_by_one.iter().rev();

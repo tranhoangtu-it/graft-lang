@@ -1,0 +1,44 @@
+// Reads lines `name x ..` and prints for each `name x` and what the function gives for
+// `x`, all numbers as the 64 bits they are stored as. A name that ends in `32` is the
+// function of `f32`.
+fn answer(name: &string, x: f64) -> f64 {
+    match name {
+        "sinh" => return x.sinh(),
+        "cosh" => return x.cosh(),
+        "tanh" => return x.tanh(),
+        "asinh" => return x.asinh(),
+        "acosh" => return x.acosh(),
+        "atanh" => return x.atanh(),
+        "exp_m1" => return x.exp_m1(),
+        "ln_1p" => return x.ln_1p(),
+        _ => return short_answer(name, to_f32(x)),
+    }
+}
+
+fn short_answer(name: &string, x: f32) -> f64 {
+    match name {
+        "sinh32" => return to_f64(x.sinh()),
+        "cosh32" => return to_f64(x.cosh()),
+        "tanh32" => return to_f64(x.tanh()),
+        "asinh32" => return to_f64(x.asinh()),
+        "acosh32" => return to_f64(x.acosh()),
+        "atanh32" => return to_f64(x.atanh()),
+        "exp_m132" => return to_f64(x.exp_m1()),
+        "ln_1p32" => return to_f64(x.ln_1p()),
+        _ => return 12345.0,
+    }
+}
+
+fn main() -> result<unit, string> uses io {
+    while true {
+        match read_line() {
+            some(line) => {
+                let parts = split(line, " ");
+                let x = f64::from_bits(parse_i64(parts[1]).ok_or("not a number")?);
+                print("{} {} {}", parts[0], parts[1], to_bits(answer(parts[0], x)));
+            }
+            _ => break,
+        }
+    }
+    return ok();
+}

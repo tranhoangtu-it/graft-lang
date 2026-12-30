@@ -1,7 +1,7 @@
 //! Statements, blocks and patterns.
 
 use crate::ast::{Kind, Node, Span};
-use crate::lexer::T;
+use crate::lexer::{Token, T};
 
 use super::exprs::tuple;
 use super::handles::{hold_lock, is_star, unstarred, with_lock};
@@ -92,6 +92,7 @@ impl Parser {
 
     fn block_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::LBrace)?;
+        let known = self.known.len();
         let mut stmts = Vec::new();
         while *self.peek() != T::RBrace {
             if *self.peek() == T::Eof {
@@ -110,6 +111,7 @@ impl Parser {
             stmts.append(&mut self.after);
             self.before = around;
         }
+        self.known.truncate(known);
         let end_comments = self.take_comments();
         let (_, e) = self.expect(T::RBrace)?;
         Ok(Node::new(Kind::Block, "", stmts)
@@ -374,7 +376,7 @@ impl Parser {
         self.tails |= value.kind == Kind::Ref;
         let span = self.span(start, value.span.end);
         if target.kind == Kind::StructLit {
-            self.tails |= !self.cursors.is_empty();
+            self.tails |= !self.known.is_empty();
             if let Some(all) = self.tuple_of_places(&starred, &target, &value, span)? {
                 return Ok(all);
             }
@@ -417,7 +419,10 @@ impl Parser {
                 "`mut` stands before each variable that changes: `let (mut a, b) = ..`".to_string(),
             );
         }
-        let name = self.names(true)?;
+        let name = match mutable && self.is_self_again() {
+            true => self.path("a variable name")?.0,
+            false => self.names(true)?,
+        };
         let lends = std::mem::take(&mut self.lends);
         self.arrays.clear();
         let is_typed = self.eat(&T::Colon)?;
@@ -434,6 +439,7 @@ impl Parser {
         if *self.peek() == T::Semi && !has_parts {
             let (_, end) = self.expect(T::Semi)?;
             let span = self.span(start, end);
+            self.hides(&name);
             let unset = Node::new(Kind::Call, crate::ast::UNSET, vec![]).at(span);
             return Ok(Node::new(Kind::LetMut, name, vec![ty, unset]).at(span));
         }
@@ -444,6 +450,8 @@ impl Parser {
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
         let is_array = self.is_plain_array();
+        // `let n = *at;` is a copy of what is there.
+        let is_there = *self.peek() == T::Star;
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         if !is_typed {
             self.note_value(&name, &init, is_array);
@@ -496,23 +504,22 @@ impl Parser {
             init.val == ".bytes" && init.kids.first().is_some_and(|t| t.kind != Kind::Str);
         if of_place && !mutable && !has_parts && self.is_only_indexed(&name) {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
+            self.seen_as_bytes.push(name.clone());
         }
+        let mut moves = None;
         if mutable {
-            init = self.moves_from(&name, init);
-            let moves = self.moves_on(&name).filter(|_| habits::is_place(&init));
+            init = self.moves_from(&name, init, is_there);
+            let is_place = habits::is_place(&init) && !is_there;
+            moves = is_place.then(|| self.moves_on(&name)).flatten();
             // Whether it is a copy shows when the whole function is read.
             self.tails |= init.kind == Kind::Ref || moves.is_some();
-            if moves == Some("&mut") || init.kind == Kind::Ref && init.val == "&mut" {
-                self.cursors.push((name.clone(), "&mut"));
-            }
         }
-        if init.kind == Kind::Ref && init.val == "&mut" {
-            self.lent.push((name.clone(), None));
-        }
+        let is_lent = init.kind == Kind::Ref && init.val == "&mut";
+        let moves = (mutable && is_lent || moves == Some("&mut")).then_some("&mut");
         let mut ty = ty;
         // `let n = match .. { .. }; *n += 1;`: another name for a place.
         let is_chosen = matches!(init.kind, Kind::Var | Kind::If | Kind::Match | Kind::Loop);
-        let is_plain = ty.val == "_" && !mutable && !has_parts;
+        let is_plain = ty.val == "_" && !mutable && !has_parts && !is_there;
         if is_chosen && is_plain && self.is_changed_there(&name) {
             ty = Node::new(Kind::Type, "&mut _", vec![]).at(ty.span);
             ty.ty.set(Ty::Ref(Ty::named("_").leak(), true));
@@ -531,11 +538,6 @@ impl Parser {
             self.tails |= mutable;
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
-        }
-        // `let it = s.iter();`: what `it.take(n)` means is not what the set itself does.
-        self.iterators.retain(|known| *known != name);
-        if self.iter_until == self.last_end {
-            self.iterators.push(name.clone());
         }
         // In a program with a `next` of its own that can be called as well.
         let is_list = habits::is_list(&init)
@@ -585,6 +587,10 @@ impl Parser {
                 }
             }
         }
+        match has_parts {
+            true => self.hides(&name),
+            false => self.declares_name(&name, is_lent.then_some(None), moves),
+        }
         let kind = match (has_parts, mutable) {
             (true, _) => Kind::LetTuple,
             (_, true) => Kind::LetMut,
@@ -595,21 +601,24 @@ impl Parser {
 
     /// Whether what a variable stands for is changed later in the function: `*n += 1;`
     pub(super) fn is_changed_there(&self, name: &str) -> bool {
-        let rest = self.toks[self.pos..].iter().map(|t| &t.t);
-        let rest: Vec<&T> = rest.take_while(|t| **t != T::Fn).collect();
-        rest.windows(4).any(|w| {
-            let starts = matches!(w[0], T::Semi | T::LBrace | T::RBrace | T::FatArrow);
-            let is_it = matches!(w[2], T::Ident(n) if n.split('.').next() == Some(name));
-            starts && *w[1] == T::Star && is_it && (*w[3] == T::Assign || compound(w[3]).is_some())
+        let pieces = self.meant_later(name);
+        let mut places = pieces.iter().flat_map(|piece| piece.windows(4));
+        places.any(|w| {
+            let starts = matches!(w[0].t, T::Semi | T::LBrace | T::RBrace | T::FatArrow);
+            let is_it = matches!(&w[2].t, T::Ident(n) if n.split('.').next() == Some(name));
+            let is_changed = w[3].t == T::Assign || compound(&w[3].t).is_some();
+            starts && w[1].t == T::Star && is_it && is_changed
         })
     }
 
     /// How the variable comes to stand for another place later in the function, if it does:
     /// `at = &mut node.next;`, `at = if left { &a } else { &b };`
     fn moves_on(&self, name: &str) -> Option<&'static str> {
-        let rest = &self.toks[self.pos..];
-        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
-        let rest = &rest[..end];
+        let mut pieces = self.meant_later(name).into_iter();
+        pieces.find_map(|piece| Self::moves_in(piece, name))
+    }
+
+    fn moves_in(rest: &[Token], name: &str) -> Option<&'static str> {
         rest.windows(2).enumerate().find_map(|(i, w)| {
             let is_it = matches!(&w[0].t, T::Ident(n) if n == name) && w[1].t == T::Assign;
             let value = rest.get(i + 2..).filter(|_| is_it)?;
@@ -797,6 +806,7 @@ impl Parser {
             (all, _) if is_tuple(all) => (Kind::LetTuple, all),
             (one, _) => (Kind::Let, one),
         };
+        self.hides(name);
         Ok(Node::new(kind, name, vec![ty, init]).at(span))
     }
 
@@ -834,7 +844,10 @@ impl Parser {
             let mut value = self.as_option(value);
             let held = hold_lock(&mut value);
             let value = lent_if(lends, habits::as_matched(value));
+            let known = self.known.len();
+            self.hides_bound(std::slice::from_ref(&pattern));
             let then = self.block()?;
+            self.known.truncate(known);
             let otherwise = if self.eat(&T::Else)? {
                 match self.else_part()? {
                     e if e.kind == Kind::Block => e,
@@ -888,7 +901,10 @@ impl Parser {
             let mut value = self.header_expr()?;
             let held = hold_lock(&mut value);
             let value = lent_if(lends, habits::as_matched(value));
+            let known = self.known.len();
+            self.hides_bound(std::slice::from_ref(&pattern));
             let body = self.block()?;
+            self.known.truncate(known);
             let span = self.span(start, self.last_end);
             let leave = Node::new(Kind::Break, "", vec![]).at(span);
             let leave = Node::new(Kind::Block, "", vec![leave]).at(span);
@@ -909,6 +925,13 @@ impl Parser {
     /// `for i in a..b { }`, `for x in items { }`, `for i, x in items { }`, and with the
     /// parts of a tuple `for (a, b) in items { }` and `for i, (a, b) in items { }`
     pub(super) fn for_stmt(&mut self) -> R<Node> {
+        let known = self.known.len();
+        let each = self.for_inner();
+        self.known.truncate(known);
+        each
+    }
+
+    fn for_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
         // `for Point { x, y } in points { .. }`
         self.skip_borrow()?;
@@ -917,6 +940,7 @@ impl Parser {
             let pattern = self.in_header(false, Self::pattern)?;
             self.expect(T::In)?;
             let items = self.header_expr()?;
+            self.hides_bound(std::slice::from_ref(&pattern));
             let mut body = self.block()?;
             let each = Node::new(Kind::Var, "each", vec![]).at(pattern.span);
             let span = pattern.span;
@@ -937,6 +961,7 @@ impl Parser {
         self.expect(T::In)?;
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
+        self.hides(&names);
         let mut items = lent_if(lends, items);
         // `for x in receiver.iter()` leaves the receiver where it is.
         if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
@@ -1079,6 +1104,8 @@ impl Parser {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
         let mut kids = self.patterns()?;
+        let known = self.known.len();
+        self.hides_bound(&kids);
         let lends = std::mem::take(&mut self.lends);
         let also = std::mem::take(&mut self.also);
         kids.extend(self.guard()?);
@@ -1124,6 +1151,7 @@ impl Parser {
             let span = s.span;
             Node::new(Kind::Block, "", vec![s]).at(span)
         };
+        self.known.truncate(known);
         let end = body.span.end;
         kids.push(body);
         // For the `match` around it.

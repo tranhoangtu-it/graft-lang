@@ -1,0 +1,19 @@
+[1, 2] [1, 2, 9] [1, 2, 3]
+["ax", "b"] ["a", "b"] ["a", "b"] ["a", "b"] RefCell { value: [] }
+[[1], [2, 3]] [2, 3] [1] [1, 2, 3] [[1], [2, 3, 7]]
+["x", "y"] [4, 5, 6] [1, 2, 3] [0, 9] [8, 9] Some([8, 9]) None
+["x"] [4, 5] [1, 2] [8, 9]
+["a1", "b"] ["b"] ["a"] ["a", "b"] [] ["a", "b"] ["a", "b"]
+["p"] 1
+["p"] 1
+["a", "b"] ["c"] [] RefCell { value: [] }
+[1, 2] [1, 2] [1, 2] RefCell { value: None }
+[]
+[1, 2, 3] [1, 2, 3] [2, 3] [3, 2, 1] [2, 3, 4] [1, 2, 3]
+[1, 2, 3]
+RwLock { data: [1, 2, 3, 1, 2, 3], poisoned: false, .. }
+["a"] ["a"] ["a"] ["a"] ["a"] ["n"] ["a"] RefCell { value: {1: ["a"], 2: ["n"]} }
+[1, 2] [1, 2] [1, 2, 3] [104, 101, 121] hey hey RefCell { value: [1, 2] } RefCell { value: [1, 2, 3] } RefCell { value: "hey" }
+["a"] 1 ["a", "a", "a"] ["a", "a"] ["a!"] a a RefCell { value: ["a"] }
+[[1], [2, 3]] [1, 2, 3] [1, 2, 3] [RefCell { value: [1, 4] }, RefCell { value: [2, 3] }]
+[1, 4] [2, 3] [RefCell { value: [1, 4] }, RefCell { value: [2, 3] }]

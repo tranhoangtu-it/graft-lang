@@ -58,6 +58,12 @@ impl Change {
     }
 }
 
+/// The types that a value of type `ty` would have if its literals were numbers of another kind.
+pub(super) fn others_of(ty: Ty) -> impl Iterator<Item = Ty> {
+    let all = Change::ALL.into_iter().map(move |how| how.made(ty));
+    all.filter(move |made| *made != ty)
+}
+
 /// The value a block ends with.
 fn last_value(block: &Node) -> Option<&Node> {
     block.kids.last().filter(|v| crate::ast::is_value(v))

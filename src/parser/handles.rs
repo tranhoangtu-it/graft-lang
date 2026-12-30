@@ -5,6 +5,7 @@
 //! and calls.
 
 use crate::ast::{Kind, Node};
+use crate::inherent::is_of_numbers;
 use crate::lexer::T;
 use crate::types::{Ty, Whole};
 
@@ -33,13 +34,14 @@ const GIVES: [&str; 18] = [
 ];
 
 /// What can be imported by its last name and is called by that.
-const IMPORTED: [(&str, &str); 6] = [
+const IMPORTED: [(&str, &str); 7] = [
     ("spawn", "thread::spawn"),
     ("scope", "thread::scope"),
     ("yield_now", "thread::yield_now"),
     ("available_parallelism", "thread::available_parallelism"),
     ("channel", "mpsc::channel"),
     ("sync_channel", "mpsc::sync_channel"),
+    ("swap", "exchange"),
 ];
 
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.
@@ -149,16 +151,24 @@ pub(super) fn has_star(n: &Node) -> bool {
     is_star(n) || n.kids.iter().any(has_star)
 }
 
-/// Leaves out the stars of a function in which none makes a difference.
+/// Leaves out the stars of a function in which none makes a difference. One that was kept in
+/// `(*x).sin()` does, see `star_counts`.
 pub(super) fn settle_stars(function: &mut Node) {
     fn without(n: &mut Node) {
+        // Without a star before it the variable stands for one place after the other, and this
+        // changes what is there.
+        let has_star = n.kind == Kind::AssignIndex && is_star(&n.kids[0]);
         if is_star(n) {
             let inner = std::mem::replace(n, Node::new(Kind::Block, "", vec![]));
             *n = unstarred(inner);
         }
-        n.kids.iter_mut().for_each(without);
+        let says = n.kind == Kind::Call
+            && n.val.strip_prefix('.').is_some_and(is_of_numbers)
+            && is_star(&n.kids[0])
+            && n.kids[0].kids[0].kind == Kind::Var;
+        n.kids.iter_mut().skip(usize::from(says)).for_each(without);
         // `*count += 1;` is an assignment to the variable then.
-        if n.kind == Kind::AssignIndex && n.kids[0].kind == Kind::Var {
+        if has_star && n.kids[0].kind == Kind::Var {
             let span = n.span;
             let value = n.kids.pop();
             let target = n.kids.pop();
@@ -358,14 +368,7 @@ impl Parser {
             ("arc", "from", 1) => habits::call("arc::new", args),
             ("atomic", "new", 1) => {
                 let kind = atomic_kind(owner).unwrap_or(Ty::I64);
-                let convert = |x: Node| match kind {
-                    Ty::Int(kind) => {
-                        let span = x.span;
-                        habits::call(&format!("to_{}", kind.name()), vec![x]).at(span)
-                    }
-                    _ => x,
-                };
-                habits::call("atomic::new", args.into_iter().map(convert).collect())
+                habits::call(&format!("atomic::new::<{}>", kind.name()), args)
             }
             _ => habits::call(&format!("{own}::{last}"), args),
         })
@@ -396,6 +399,7 @@ impl Parser {
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
         let at = self.pos;
         self.bump()?;
+        let is_first = *self.peek() != T::Star;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // `*map.entry(key).or_default()`, whose entry is there from then on.
@@ -414,7 +418,16 @@ impl Parser {
         if is_there || self.is_value_of_place(&operand, at) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
-        if !self.keeps_stars || !matches!(operand.kind, Kind::Var | Kind::Call) {
+        // `(*x).sin()` is not the `sin` that a trait has for a look at a number, as `x.sin()` is.
+        let is_kept = match operand.kind {
+            Kind::Var => self.keeps_stars || self.star_counts(&operand),
+            Kind::Call => self.keeps_stars,
+            _ => false,
+        };
+        // So is a variable that stands for one place after the other.
+        let is_cursor =
+            is_first && operand.kind == Kind::Var && self.cursor(&operand.val).is_some();
+        if is_cursor || !is_kept {
             return Ok(operand);
         }
         Ok(Node::new(Kind::Unary, "*", vec![operand]).at(span))

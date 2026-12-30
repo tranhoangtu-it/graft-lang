@@ -186,8 +186,16 @@ impl Parser {
             };
         }
         if named.is_empty() {
+            let mut before = self.worked_out_before(name, &mut args);
             let made = called_macro(name, args, &elements);
-            return self.without_iterators(made).map(|n| (n, end));
+            let made = self.without_iterators(made)?;
+            if before.is_empty() {
+                return Ok((made, end));
+            }
+            before.push(made);
+            let span = before[0].span;
+            let body = Node::new(Kind::Block, "", before).at(span);
+            return Ok((self.block_as_value(body), end));
         }
         // Names that no program can have, so that no variable is taken for one of them.
         if let Some((at, text)) = template {

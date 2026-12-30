@@ -77,6 +77,23 @@ fn assigned_to<'n>(n: &'n Node, name: &str, found: &mut Vec<&'n str>) {
     n.kids.iter().for_each(|k| assigned_to(k, name, found));
 }
 
+/// The note on a variable that comes to stand for parts of lists or texts.
+pub(crate) const OF_PARTS: &str = "variable for parts";
+
+/// Whether the variable that is declared by `s` stands for a part of a list or of a text, now
+/// or later in the function.
+pub(super) fn gets_part(s: &Node, cx: &Cx<'_>) -> bool {
+    fn assigned(n: &Node, name: &str) -> bool {
+        n.kind == Kind::Assign && n.val == name && is_look(&n.kids[0])
+            || n.kids.iter().any(|k| assigned(k, name))
+    }
+    fn is_look(n: &Node) -> bool {
+        n.kind == Kind::Ref && n.val == "&" && super::places::is_part(&n.kids[0])
+    }
+    let body = cx.f.kids.get(3);
+    is_look(&s.kids[1]) || body.is_some_and(|body| assigned(body, &s.val))
+}
+
 /// Whether a block gives several variables that stand for places others at once, as for
 /// `std::mem::swap(&mut a, &mut b)`: `{ let x = &mut a; let y = &mut b; a = &mut y; b = &mut x; }`
 fn moves_at_once(block: &Node) -> bool {
@@ -455,6 +472,60 @@ impl<'s> Checker<'s> {
         all
     }
 
+    /// `&list`, `&list[1..]` or the same for a text as what such a variable stands for. Gives the
+    /// type of what is there, and notes what that is in as lent.
+    pub(super) fn part<'a>(
+        &mut self,
+        x: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        if x.kind != Kind::Ref {
+            let msg = "this variable comes to stand for parts of a list; give it a list that has a name or a part of one, `&list[a..b]`";
+            self.error(cx, "E0403", x, msg.to_string(), None);
+            return None;
+        }
+        let looked = self.peel(x, None, cx)?;
+        let ty = cx.resolve(looked.ty).target();
+        let got = match ty.element() {
+            Some(e) => Ty::Vec(e.leak()),
+            None => ty,
+        };
+        if want.is_some_and(|want| !cx.unify(want, got)) {
+            let want = want.map_or(String::new(), Ty::name);
+            let msg = format!("expected `&{want}`, found `&{}`", got.name());
+            self.error(cx, "E0201", x, msg, None);
+            return None;
+        }
+        let place = match super::places::is_part(&x.kids[0]) {
+            true => self.child(x, 0, cx, |c, part, cx| {
+                c.child(part, 0, cx, |c, of, cx| c.look(of, None, cx))
+            }),
+            false => Some(looked),
+        };
+        if let Some((var, path)) = place.as_ref().and_then(Looked::var_and_path) {
+            let lent = (var, path.to_string(), false);
+            match cx.part_cursors.contains(&var) {
+                // A part of a part is one of the list as well.
+                true => {
+                    let of = cx
+                        .held
+                        .iter()
+                        .filter(|h| matches!(&h.cursor, Some((cursor, _)) if *cursor == var));
+                    let mut all: Vec<(usize, String, bool)> = Vec::new();
+                    for h in of {
+                        all.push((h.var, h.path.clone(), false));
+                        let also = h.cursor.iter().flat_map(|(_, also)| also);
+                        all.extend(also.map(|v| (*v, String::new(), false)));
+                    }
+                    cx.lent.extend(all);
+                }
+                false => cx.lent.push(lent),
+            }
+        }
+        Some(got)
+    }
+
     /// `at = &node.next;`: from here on the variable stands for that place.
     pub(super) fn point_elsewhere<'a>(&mut self, s: &'a Node, var: usize, cx: &mut Cx<'a>) {
         let (inner, mutable) = match cx.vars[var].ty.map(|t| cx.resolve(t)) {
@@ -462,13 +533,28 @@ impl<'s> Checker<'s> {
             _ => return,
         };
         cx.note(s, Ty::Ref(inner.leak(), mutable));
+        let is_of_parts = cx.part_cursors.contains(&var);
+        if is_of_parts && cx.is_part_in_use(var) {
+            let msg = format!(
+                "`{0}` cannot be given another part here: something found in the one it has is still used; copy that with `clone`, or keep its position",
+                s.val
+            );
+            self.error(cx, "E0404", s, msg, None);
+            return;
+        }
+        if is_of_parts {
+            cx.note_change(var, "");
+        }
         let since = cx.lent.len();
         let place = Ty::Ref(inner.leak(), mutable);
         // What it stood for so far is free again.
         let of_it = |h: &Held<'_>| matches!(&h.cursor, Some((of, _)) if *of == var);
         let own = cx.held.iter().position(of_it);
         let names = own.and_then(|i| cx.held[i].names.replace(Vec::new()));
-        let got = self.child(s, 0, cx, |c, v, cx| c.expect(v, place, "place", cx));
+        let got = self.child(s, 0, cx, |c, v, cx| match is_of_parts {
+            true => c.part(v, Some(inner), cx),
+            false => c.expect(v, place, "place", cx),
+        });
         if let Some(i) = own {
             cx.held[i].names = names;
         }

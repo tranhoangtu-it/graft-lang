@@ -1,8 +1,8 @@
 // More functions of `char` that Rust has as well.
 
 fn from_digit(digit: i64, base: i64, __line: i64, __site: i64) -> option<char> {
-    if base < 2 || base > 36 {
-        panic("a base is from 2 to 36, found {}", base);
+    if base < 0 || base > 36 {
+        panic("a base is up to 36, found {}", base);
     }
     if digit < 0 || digit >= base {
         return none;

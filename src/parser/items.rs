@@ -3,6 +3,7 @@
 use std::mem;
 
 use crate::ast::{Kind, Node, NEVER};
+use crate::defs::last_part;
 use crate::lexer::{is_name, Comment, SyntaxError, T};
 
 use super::handles::settle_stars;
@@ -383,6 +384,10 @@ impl Parser {
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
         let mut generics = self.anonymous.take().unwrap_or_default();
+        let own = params.kids.first().filter(|p| p.val == "self");
+        if matches!(own.and_then(|p| p.kids[0].ty.get()), Some(Ty::Ref(_, true))) {
+            self.changers.push(last_part(&name).to_string());
+        }
         for p in &params.kids {
             self.note_reader(&p.val, p.kids[0].ty.get(), &generics);
         }
@@ -456,7 +461,7 @@ impl Parser {
         } = self.header()?;
         self.tails = false;
         self.returned = ret.ty.get();
-        self.cursors.clear();
+        self.seen_as_bytes.clear();
         let mut lengths = mem::take(&mut self.arrays);
         lengths.reverse();
         self.default_for = (!lengths.is_empty()).then(|| habits::DefaultFor {
@@ -472,7 +477,6 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
-        self.iterators.clear();
         let own = self.own_targets(&params);
         let mut body = self.block()?;
         body.kids.splice(0..0, own);
@@ -556,8 +560,11 @@ impl Parser {
                 }
             }
         };
+        let mut by_trait = None;
         if self.is_word("as") {
             self.bump()?;
+            let of = |w: &str| matches!(crate::defs::last_part(w), "From" | "TryFrom" | "FromStr");
+            by_trait = Some(matches!(self.peek(), T::Ident(w) if of(w)));
             self.bounds()?;
         }
         self.close_angle()?;
@@ -570,6 +577,13 @@ impl Parser {
                 return self.err("E0002", msg);
             }
         };
+        // `<u8>::try_from(x)` and `<u8 as TryFrom<i32>>::try_from(x)` are `u8::try_from(x)`, unless
+        // the program has a function of that name.
+        let is_of_rust = by_trait.unwrap_or_else(|| !self.beside.says.contains(&function));
+        let plain = of.strip_prefix('<').and_then(|of| of.strip_suffix('>'));
+        let plain = plain.filter(|_| is_of_rust && super::said::belongs_to_numbers(&function));
+        let is_number = |of: &&str| Ty::parse(of).is_some_and(|t| t.is_scalar() || t.is_wide());
+        let of = plain.filter(is_number).unwrap_or(&of);
         let token = &mut self.toks[self.pos];
         token.t = T::Ident(format!("{of}::{function}"));
         token.start = start;

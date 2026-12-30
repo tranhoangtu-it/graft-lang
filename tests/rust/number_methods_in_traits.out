@@ -1,0 +1,90 @@
+a look at 49 56 14
+sin 0.479
+cos 0.878
+tan 0.546
+asin 0.524
+acos 1.047
+atan 0.464
+sinh 0.521
+cosh 1.128
+tanh 0.462
+asinh 0.481
+acosh 1.567
+atanh 0.549
+exp 1.649
+exp_m1 0.649
+ln -0.693
+ln_1p 0.405
+log2 -1.000
+log10 -0.301
+sqrt 0.707
+cbrt 0.794
+floor 0.000
+ceil 1.000
+round 1.000
+trunc 0.000
+fract 0.500
+abs 0.500
+signum 1.000
+recip 2.000
+to_degrees 28.648
+to_radians 0.009
+atan2 0.197
+log -0.756
+hypot 2.550
+min 0.500
+max 2.500
+rem_euclid 0.500
+powf 0.177
+is_nan false
+is_finite true
+is_infinite false
+powi 0.125 mul_add 3.750 clamp 2.5
+sin 0.479
+cos 0.878
+tan 0.546
+asin 0.524
+acos 1.047
+atan 0.464
+sinh 0.521
+cosh 1.128
+tanh 0.462
+asinh 0.481
+acosh 1.567
+atanh 0.549
+exp 1.649
+exp_m1 0.649
+ln -0.693
+ln_1p 0.405
+log2 -1.000
+log10 -0.301
+sqrt 0.707
+cbrt 0.794
+floor 0.000
+ceil 1.000
+round 1.000
+trunc 0.000
+fract 0.500
+abs 0.500
+signum 1.000
+recip 2.000
+to_degrees 28.648
+to_radians 0.009
+atan2 0.197
+log -0.756
+hypot 2.550
+min 0.500
+max 2.500
+rem_euclid 0.500
+powf 0.177
+is_nan false
+is_finite true
+is_infinite false
+powi 0.125 mul_add 3.750 clamp 2.5
+3 -27 -1 63 false
+3 -27 -1 31 true
+true 8 16
+false 16 18
+true false true
+false true false
+Some(4) None

@@ -14,6 +14,29 @@ pub(super) fn reads(n: &Node) -> bool {
         || n.kids.iter().any(reads)
 }
 
+/// The method that a function of a trait or of `str` is, called by its path: `str::parse(text)`.
+pub(super) fn reader(path: &str) -> Option<&'static str> {
+    let (owner, last) = path.rsplit_once("::")?;
+    match (crate::defs::last_part(owner), last) {
+        ("str", "parse") | ("FromStr", "from_str") => Some("parse"),
+        ("TryInto", "try_into") | ("TryFrom", "try_from") => Some("try_into"),
+        _ => None,
+    }
+}
+
+/// Whether it is the name of a function that Rust has for the types of numbers themselves.
+pub(super) fn belongs_to_numbers(name: &str) -> bool {
+    let of_kinds = [
+        "wrapping_",
+        "checked_",
+        "saturating_",
+        "overflowing_",
+        "from_",
+    ];
+    matches!(name, "from" | "try_from" | "pow")
+        || of_kinds.iter().any(|part| name.starts_with(part))
+}
+
 fn is_number(ty: Ty) -> bool {
     ty.is_whole() || ty.has_point() || ty.is_wide()
 }

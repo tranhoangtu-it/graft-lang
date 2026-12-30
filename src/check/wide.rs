@@ -27,6 +27,16 @@ pub(super) fn is_literal(n: &Node) -> bool {
     }
 }
 
+/// Whether it is a literal that is no `i64`.
+pub(super) fn is_large(n: &Node) -> bool {
+    match n.kind {
+        Kind::Int => is_beyond(n),
+        Kind::Call => is_literal(n),
+        Kind::Unary => is_large(&n.kids[0]),
+        _ => false,
+    }
+}
+
 fn is_beyond(n: &Node) -> bool {
     crate::ast::int_value(&n.val).is_none_or(|v| v < 0)
 }
@@ -244,7 +254,7 @@ impl<'s> Checker<'s> {
         }
         ty = cx.resolve(ty);
         if let (Kind::Range, Ty::Unkinded(at)) = (s.kind, ty) {
-            cx.in_ranges.push(at);
+            cx.ends_a_range(at);
         }
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.
