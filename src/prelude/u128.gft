@@ -541,7 +541,7 @@ fn __point_to_u128(x: f64) -> u128 {
     if x >= 340282366920938463463374607431768211456.0 {
         return u128::MAX;
     }
-    let bits = to_bits(x);
+    let bits = __word(x);
     let by = (bits >> 52) - 1075;
     let digits = u128 { hi: 0, lo: to_u64(bits & (1 << 52) - 1 | 1 << 52) };
     if by < 0 { digits >> -by } else { digits << by }

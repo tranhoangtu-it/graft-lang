@@ -1748,20 +1748,32 @@ impl Gen {
         self.keep(&v, hold);
         self.loops.push(None);
         self.scopes.push(Vec::new());
+        let mut head = head;
+        let mut taken_apart = String::new();
         let shown = if self.rng.pct(40) {
             let first = self.bind(&types[0], Hold::Look);
             format!("{first}, {}", self.bind(&types[1], hold))
         } else if is_map {
-            // Two names in parentheses would stand for a key and its value.
-            let name = self.fresh("x");
-            self.declare(&name, &types[0], hold, false, 0);
-            name
+            let [key, value] = [0, 1].map(|i| self.bind(&types[i], Hold::Look));
+            let mut entry = format!("({key}, {value})");
+            if self.rng.pct(50) {
+                let name = self.fresh("x");
+                taken_apart = format!("let {entry} = {name};\n");
+                entry = name;
+            }
+            if self.rng.pct(50) {
+                let i = self.fresh("i");
+                self.declare(&i, &T::Int, Hold::Look, false, 0);
+                head += ".iter().enumerate()";
+                entry = format!("({i}, {entry})");
+            }
+            entry
         } else {
             self.bind(&types[1], hold)
         };
         let renewed = self.replaced(&v, hold);
         let is_renewed = renewed.is_some();
-        let body = renewed.unwrap_or_default() + &self.branch(depth - 1);
+        let body = taken_apart + &renewed.unwrap_or_default() + &self.branch(depth - 1);
         self.scopes.pop();
         self.loops.pop();
         self.let_go(&v, hold);

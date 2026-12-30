@@ -6,6 +6,10 @@ closest numbers there are.
 
 `python answers.py 300 1 closest` writes `closest.txt`: more cases for the powers and
 logarithms, which give the closest number in all of them.
+
+`python answers.py 200 1 angles` writes `near_angles.txt`: large numbers beside a multiple of a
+right angle, where little is left once the whole angles are taken away, and small ones around
+the size below which the angle and its tangent are the same number.
 """
 
 import random
@@ -143,6 +147,21 @@ def main():
         if abs(y) <= most:
             add("pow", x, y, (D(y) * D(x).ln()).exp())
 
+    if sys.argv[3:] == ["angles"]:
+        for _ in range(count):
+            x = float(D(rng.randint(2**20, 2 ** rng.randint(21, 48))) * PI_DECIMAL / 2)
+            s, c = sin_cos(x)
+            add("sin", x, 0.0, s)
+            add("cos", x, 0.0, c)
+            add("tan", x, 0.0, s / c)
+            x = rng.uniform(1, 2) * 2.0 ** rng.randint(-32, -16)
+            s, c = sin_cos(x)
+            add("tan", x, 0.0, s / c)
+            y = rng.uniform(1, 2) * 2.0 ** rng.randint(-20, 20)
+            add("atan2", x * y, y, atan(D(x * y) / D(y)))
+        sys.stdout.write("\n".join(lines) + "\n")
+        return
+
     if sys.argv[3:] == ["closest"]:
         for _ in range(count):
             x = pick(lambda: rng.uniform(-745, 709), lambda: rng.uniform(-2, 2), lambda: any_size(-20, 0))
@@ -205,4 +224,5 @@ def main():
     sys.stdout.write("\n".join(lines) + "\n")
 
 
-main()
+if __name__ == "__main__":
+    main()

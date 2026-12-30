@@ -156,6 +156,16 @@ impl<'a> Lowerer<'a> {
         }
         for name in path.split('.') {
             spot = self.through_all(spot);
+            if let (Ty::Named("range", [kind]), "start" | "end") = (spot.ty, name) {
+                // The first word is where the numbers start, and the fourth is the end.
+                let at = if name == "start" { 0 } else { 3 };
+                spot = Spot {
+                    place: spot.place.part(at, 1),
+                    ty: *kind,
+                    owner: None,
+                };
+                continue;
+            }
             if let Some((_, at)) = self.types.numbered(spot.ty, name) {
                 let part = self.layouts.shape(spot.ty)?.members[0][at];
                 spot = Spot {
@@ -188,9 +198,11 @@ impl<'a> Lowerer<'a> {
         Ok(spot)
     }
 
-    /// The words of `a..b` as a value: where it starts, the step and how many there are.
+    /// The words of `a..b` as a value: where it starts, the step, how many there are, the end as
+    /// it is written and whether that is one of them.
     fn range(&mut self, n: &'a Node) -> R<Vec<Expr>> {
-        if let Some(ty) = self.ty(n)?.element() {
+        let ty = self.ty(n)?;
+        if let Some(ty) = ty.element() {
             if ty == Ty::Char {
                 let mut from = [self.word(&n.kids[0])?];
                 let to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
@@ -202,26 +214,72 @@ impl<'a> Lowerer<'a> {
         }
         let mut from = [self.word(&n.kids[0])?];
         if n.kids.len() == 1 {
-            let [from] = from;
-            let from = self.steady(from);
-            let count = Expr::bin(Bin::Sub, Expr::Const(i64::MAX), from.clone());
-            return Ok(vec![from, Expr::Const(1), count]);
+            let [from] = from.map(|from| self.steady(from));
+            let end = Expr::Const(i64::MAX);
+            let count = Expr::bin(Bin::Sub, end.clone(), from.clone());
+            return Ok(vec![from, Expr::Const(1), count, end, Expr::Const(0)]);
         }
-        let mut to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
-        let [from] = from;
-        let from = self.steady(from);
-        if n.val.contains('=') {
-            to = super::add(to, 1);
-        }
-        let mut count = Expr::bin(Bin::Sub, to, from.clone());
+        let to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
+        let [from] = from.map(|from| self.steady(from));
+        let to = self.steady(to);
+        let through = n.val.contains('=');
+        let kind = ty.items().unwrap_or(Ty::I64);
+        let mut count = match kind {
+            Ty::Char => {
+                let mut words = vec![from.clone(), to.clone(), Expr::Const(i64::from(through))];
+                words.extend(self.blame(n));
+                self.runtime("__char_count", words)
+            }
+            _ => self.how_many(kind, &from, &to, through),
+        };
         self.hold(&mut count);
-        let some = Expr::bin(Bin::Gt, count.clone(), Expr::Const(0));
-        let count = Expr::bin(Bin::Mul, count, some);
-        Ok(vec![from, Expr::Const(1), count])
+        let through = Expr::Const(i64::from(through));
+        Ok(vec![from, Expr::Const(1), count, to, through])
+    }
+
+    /// How many numbers there are from one to another, or as many as can be counted.
+    fn how_many(&mut self, kind: Ty, from: &Expr, to: &Expr, through: bool) -> Expr {
+        let has_sign = kind != U64;
+        if let (Expr::Const(a), Expr::Const(b)) = (from, to) {
+            let of = |n: i64| {
+                if has_sign {
+                    i128::from(n)
+                } else {
+                    i128::from(n as u64)
+                }
+            };
+            let count = of(*b) - of(*a) + i128::from(through);
+            return Expr::Const(count.clamp(0, i128::from(i64::MAX)) as i64);
+        }
+        let is_there = match (has_sign, through) {
+            (true, false) => Bin::Lt,
+            (true, true) => Bin::Le,
+            (false, false) => Bin::Ult,
+            (false, true) => Bin::Ule,
+        };
+        let some = Expr::bin(is_there, from.clone(), to.clone());
+        let mut all = Expr::bin(Bin::Sub, to.clone(), from.clone());
+        // From 0 on they are no more than can be counted, and of a smaller kind never.
+        let is_far = match (kind, from) {
+            (Ty::I64, Expr::Const(from)) => *from < 0,
+            (kind, _) => matches!(kind, Ty::I64 | U64),
+        };
+        if is_far {
+            self.hold(&mut all);
+            let too_many = Expr::bin(Bin::Shr, all.clone(), Expr::Const(63));
+            let all_or_none = Expr::bin(Bin::Or, all, too_many);
+            all = Expr::bin(Bin::And, all_or_none, Expr::Const(i64::MAX));
+        }
+        if through {
+            self.hold(&mut all);
+            let more = Expr::bin(Bin::Ne, all.clone(), Expr::Const(i64::MAX));
+            all = Expr::bin(Bin::Add, all, more);
+        }
+        Expr::bin(Bin::Mul, all, some)
     }
 
     /// `base[from..to]`: what is in there, the list or the string, and the ends.
-    fn ends_of(&mut self, n: &'a Node) -> R<(Spot, Vec<Expr>)> {
+    pub(super) fn ends_of(&mut self, n: &'a Node) -> R<(Spot, Vec<Expr>)> {
         let base = self.spot(&n.kids[0])?;
         let range = &n.kids[1];
         let mut words = [base.place.word(0)];

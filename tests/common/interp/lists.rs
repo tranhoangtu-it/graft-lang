@@ -1,11 +1,13 @@
-//! The functions of the library that go through lists, ranges, sets, deques and heaps, many
-//! of them with a function they are given. Written a second time, and as plainly as possible.
+//! The functions of the library that go through lists, ranges, sets, deques and heaps. Written
+//! a second time, and as plainly as possible. Those that are given a function, or that take
+//! their values one by one, are in `chains.rs`.
 //!
 //! A deque and a heap are lists here, the heap a sorted one.
 
 use std::cmp::Ordering;
 
 use graft::ast::Node;
+use graft::types::Ty;
 
 use super::values::{Place, Val};
 use super::{Machine, R};
@@ -96,23 +98,7 @@ pub(super) fn factors(n: i64) -> Vec<(i64, i64)> {
     out
 }
 
-/// What a value that is none of these gives back.
-fn held(v: &Val) -> Option<&Val> {
-    match v {
-        Val::Variant(name, _, holds) if &**name == "some" => holds.first(),
-        _ => None,
-    }
-}
-
 impl<'a> Machine<'a> {
-    /// The answer of the function `f`, which is given `args`.
-    fn ask(&mut self, f: &Val, args: Vec<Val>) -> R<Val> {
-        match f {
-            Val::Fn(name) => self.call_value(&name.clone(), args),
-            other => panic!("interpreter: {other:?} is no function"),
-        }
-    }
-
     /// The functions that change a deque, a heap or a set, by the module they are in.
     pub(super) fn change_kept(&mut self, module: &str, name: &str, p: &Place, x: &[Val]) -> Val {
         let mut items = match self.read(p) {
@@ -202,10 +188,6 @@ impl<'a> Machine<'a> {
         a: &[Val],
         n: &'a Node,
     ) -> R<Option<Val>> {
-        let range = match &a[0] {
-            Val::Range(from, step, count) => Some((*from, *step, *count)),
-            _ => None,
-        };
         let v: Vec<Val> = match &a[0] {
             Val::List(v) | Val::Set(v) => v.to_vec(),
             Val::Range(..) => a[0].numbers(),
@@ -213,20 +195,6 @@ impl<'a> Machine<'a> {
         };
         let rest = &a[1..];
         let number = |i: usize| Val::Int(i as i64);
-        if let Some((from, step, count)) = range {
-            match name {
-                "rev" => return Ok(Some(Val::Range(from + (count - 1) * step, -step, count))),
-                "step_by" => {
-                    let by = rest[0].int();
-                    if by < 1 {
-                        return self.trap(&format!("a step is at least 1, found {by}"), n);
-                    }
-                    let count = (count + by - 1) / by;
-                    return Ok(Some(Val::Range(from, step * by, count)));
-                }
-                _ => {}
-            }
-        }
         Ok(Some(match (name, rest) {
             ("len", []) => number(v.len()),
             ("is_empty", []) => Val::Bool(v.is_empty()),
@@ -244,7 +212,6 @@ impl<'a> Machine<'a> {
                 Val::set(v.into_iter().filter(alone).collect())
             }
             _ if module == "set" || module == "deque" || module == "heap" => return Ok(None),
-            ("rev", []) => Val::list(v.into_iter().rev().collect()),
             ("sorted" | "to_heap", []) => Val::list(sorted(&v)),
             ("to_set", []) => Val::set(without_twins(&v)),
             ("to_map", []) => {
@@ -277,15 +244,6 @@ impl<'a> Machine<'a> {
             }
             ("lower_bound", [x]) => number(v.iter().filter(|y| less(y, x)).count()),
             ("upper_bound", [x]) => number(v.iter().filter(|y| !less(x, y)).count()),
-            ("flatten", []) => Val::list(v.iter().flat_map(|x| x.items().to_vec()).collect()),
-            ("enumerate", []) => {
-                let pairs = v.into_iter().enumerate();
-                Val::list(pairs.map(|(i, x)| pair(number(i), x)).collect())
-            }
-            ("zip", [w]) => {
-                let pairs = v.into_iter().zip(w.items().to_vec());
-                Val::list(pairs.map(|(x, y)| pair(x, y)).collect())
-            }
             ("chunks" | "windows", [size]) => {
                 let size = size.int();
                 if size < 1 {
@@ -297,105 +255,42 @@ impl<'a> Machine<'a> {
                     _ => v.windows(size as usize).map(part).collect(),
                 })
             }
-            ("sum" | "product", []) if matches!(v.first(), Some(Val::Big(_))) => {
-                let mut out = v[0].whole();
-                for x in &v[1..] {
-                    out = match name {
-                        "sum" => out.add(&x.whole()),
-                        _ => out.mul(&x.whole()),
-                    };
-                }
-                Val::Big(out)
-            }
-            ("sum" | "product", []) => {
-                let is_float = matches!(n.ty.get(), Some(graft::types::Ty::F64));
-                let ints = || v.iter().map(Val::int);
-                let floats = || v.iter().map(Val::float);
-                match (name, is_float) {
-                    ("sum", false) => Val::Int(ints().fold(0, i64::wrapping_add)),
-                    ("sum", true) => Val::Float(floats().fold(-0.0, |a, b| a + b)),
-                    (_, false) => Val::Int(ints().fold(1, i64::wrapping_mul)),
-                    (_, true) => Val::Float(floats().fold(1.0, |a, b| a * b)),
-                }
-            }
-            ("min" | "max" | "min_by_key" | "max_by_key", _) => {
-                let mut best: Option<(Val, Val)> = None;
-                for x in v {
-                    let key = match rest {
-                        [f] => self.ask(f, vec![x.clone()])?,
-                        _ => x.clone(),
-                    };
-                    let better = best.as_ref().is_none_or(|(b, _)| match name {
-                        "min" | "min_by_key" => less(&key, b),
-                        // The last of several.
-                        "max_by_key" => !less(&key, b),
-                        _ => matches!(key.order(b), Some(Ordering::Greater | Ordering::Equal)),
-                    });
-                    if better {
-                        best = Some((key, x));
-                    }
-                }
-                match best {
-                    Some((_, x)) => x,
-                    None => return self.trap(&format!("an empty list has no `{name}`"), n),
-                }
-            }
-            ("fold", [start, f]) => {
-                let mut out = start.clone();
-                for x in v {
-                    out = self.ask(f, vec![out, x])?;
-                }
-                out
-            }
-            ("map" | "flat_map" | "filter_map", [f]) => {
-                let mut out = Vec::new();
-                for x in v {
-                    let y = self.ask(f, vec![x])?;
-                    match name {
-                        "map" => out.push(y),
-                        "flat_map" => out.extend_from_slice(y.items()),
-                        _ => out.extend(held(&y).cloned()),
-                    }
-                }
-                Val::list(out)
-            }
-            ("filter" | "partition" | "count", [f]) => {
-                let (mut yes, mut no) = (Vec::new(), Vec::new());
-                for x in v {
-                    match self.ask(f, vec![x.clone()])?.truth() {
-                        true => yes.push(x),
-                        false => no.push(x),
-                    }
-                }
-                match name {
-                    "filter" => Val::list(yes),
-                    "count" => number(yes.len()),
-                    _ => pair(Val::list(yes), Val::list(no)),
-                }
-            }
-            ("for_each", [f]) => {
-                for x in v {
-                    self.ask(f, vec![x])?;
-                }
-                Val::Unit
-            }
-            ("any" | "all" | "find" | "position", [f]) => {
-                let mut found = None;
-                for (i, x) in v.into_iter().enumerate() {
-                    if self.ask(f, vec![x.clone()])?.truth() != (name == "all") {
-                        found = Some((i, x));
-                        break;
-                    }
-                }
-                match name {
-                    "any" => Val::Bool(found.is_some()),
-                    "all" => Val::Bool(found.is_none()),
-                    "find" => Val::option(found.map(|(_, x)| x)),
-                    _ => Val::option(found.map(|(i, _)| number(i))),
-                }
-            }
+            ("sum" | "product", []) => total(name, &v, n),
             _ => return Ok(None),
         }))
+    }
+}
+
+/// The sum or the product of numbers of one kind, which the type of the expression says when
+/// there are none.
+pub(super) fn total(name: &str, v: &[Val], n: &Node) -> Val {
+    fn holds_float(ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(_, inside) => inside.first().is_some_and(holds_float),
+            other => *other == Ty::F64,
+        }
+    }
+    let is_sum = name == "sum";
+    match v.first() {
+        Some(Val::Big(_)) => {
+            let all = v.iter().map(Val::whole);
+            let all = all.reduce(|a, b| if is_sum { a.add(&b) } else { a.mul(&b) });
+            Val::Big(all.expect("the first of them"))
+        }
+        _ if n.ty.get().is_some_and(|ty| holds_float(&ty)) => {
+            let all = v.iter().map(Val::float);
+            Val::Float(match is_sum {
+                true => all.fold(-0.0, |a, b| a + b),
+                false => all.fold(1.0, |a, b| a * b),
+            })
+        }
+        _ => {
+            let all = v.iter().map(Val::int);
+            Val::Int(match is_sum {
+                true => all.fold(0, i64::wrapping_add),
+                false => all.fold(1, i64::wrapping_mul),
+            })
+        }
     }
 }
 

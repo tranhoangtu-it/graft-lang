@@ -118,7 +118,12 @@ impl<'s> Checker<'s> {
             "exit" => {
                 self.need_effect(cx, n, name, "io");
                 self.takes(n, name, 1, cx).map(|()| {
-                    self.child(n, 0, cx, |c, a, cx| c.expect(a, Ty::I64, "exit code", cx));
+                    let code = if cx.has_kinds {
+                        super::rust_kinds::I32
+                    } else {
+                        Ty::I64
+                    };
+                    self.child(n, 0, cx, |c, a, cx| c.expect(a, code, "exit code", cx));
                     cx.stop();
                     cx.fresh_never()
                 })
@@ -254,6 +259,10 @@ impl<'s> Checker<'s> {
         let types = (from..n.kids.len())
             .map(|i| {
                 let looked = self.shown(n, i, cx)?;
+                // Nobody has asked for the values yet, and there may be no end to them.
+                if self.only_here(&n.kids[i], looked.ty, true, cx) {
+                    return None;
+                }
                 operands.extend(looked.operand(i, cx));
                 Some(looked.ty)
             })

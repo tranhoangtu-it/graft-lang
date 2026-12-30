@@ -1,5 +1,6 @@
 //! What random programs do with lambdas, tuples, ranges, sets and numbers of any size.
 
+use super::super::random_chain::Use;
 use super::{held, Gen, Hold, Var, T};
 
 impl Gen {
@@ -278,6 +279,11 @@ impl Gen {
 
     /// Several variables at once, loops over ranges, and changes of maps and lists.
     pub(super) fn newer_stmt(&mut self, depth: u32) -> String {
+        if Use::Direct.is_on() && self.rng.pct(20) {
+            if let Some(chain) = self.chain_stmt() {
+                return chain;
+            }
+        }
         let made = match self.rng.below(100) {
             0..=29 => self.let_parts(),
             30..=44 => self.swap(),
@@ -292,6 +298,72 @@ impl Gen {
         made.unwrap_or_else(|| self.let_stmt())
     }
 
+    /// A chain of some steps over a list of any type, which is cut short or gone through.
+    fn chain_stmt(&mut self) -> Option<String> {
+        let (v, mut e) = self.some_list()?;
+        let mut chain = v.name;
+        for _ in 0..1 + self.rng.below(3) {
+            let (step, to) = match self.rng.pct(60) {
+                true => ("map", self.types.any(&mut self.rng)),
+                false => ("filter", T::Bool),
+            };
+            chain += &format!(".{step}({})", self.seen_lambda(&e, &to));
+            if step == "map" {
+                e = to;
+            }
+        }
+        let k = self.rng.below(4);
+        Some(match self.rng.below(6) {
+            0 => format!("print({chain}.first());"),
+            1 => format!("print({chain}.take({k}));"),
+            2 => format!("print({chain}.any({}));", self.seen_lambda(&e, &T::Bool)),
+            3 => format!("print({chain}.find({}));", self.seen_lambda(&e, &T::Bool)),
+            4 => format!("print({chain}.nth({k}));"),
+            _ => {
+                let test = self.lambda(&[(e.clone(), Hold::Look)], &T::Bool, 1);
+                let (name, stops) = test[1..].split_once('|').expect("a lambda");
+                let stops = stops.trim();
+                let shown = match name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                    true => format!("print({name});\n"),
+                    false => String::new(),
+                };
+                // It would leave the function and not the lambda here.
+                let stops = match stops.contains(['?', '{']) {
+                    true => String::new(),
+                    false => format!("if ({stops}) {{ break; }}\n"),
+                };
+                format!("for {name} in {chain} {{\n{shown}{stops}print(\"round\");\n}}")
+            }
+        })
+    }
+
+    /// A lambda for a chain, which may say that it is called or end the program.
+    fn seen_lambda(&mut self, from: &T, to: &T) -> String {
+        let divides = matches!(to, T::Int | T::Bool) && self.rng.pct(30);
+        let made = match divides {
+            true => self.lambda(&[(from.clone(), Hold::Look)], &T::Int, 2),
+            false => self.lambda(&[(from.clone(), Hold::Look)], to, 2),
+        };
+        let k = self.rng.below(10);
+        let says = match self.rng.pct(40) {
+            true => format!("print(\"step {k}\");\n"),
+            false => String::new(),
+        };
+        let gives = match (divides, to) {
+            (true, T::Bool) => "60 / (made % 4) > 6",
+            (true, _) => "60 / (made % 4)",
+            _ => "made",
+        };
+        let (name, body) = made[1..].split_once('|').expect("a lambda");
+        // The type is not said anywhere else, and not every value has one of its own.
+        let ty = self.types.name(if divides { &T::Int } else { to });
+        let block = body.strip_prefix(" {\n");
+        let body = match block.and_then(|b| b.strip_suffix("\nmade\n}")) {
+            Some(body) => body.to_string(),
+            None => format!("let made: {ty} = {body};"),
+        };
+        format!("|{name}| {{\n{says}{body}\n{gives}\n}}")
+    }
     /// A variable with a lambda, which is called and handed on.
     fn stored_lambda(&mut self) -> String {
         let ret = self.types.any(&mut self.rng);

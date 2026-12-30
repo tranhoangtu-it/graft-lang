@@ -117,6 +117,7 @@ impl<'s> Checker<'s> {
         }
         for (i, slot) in slots.iter().enumerate() {
             self.child(n, i, cx, |c, a, cx| c.handed_over(a, *slot, None, cx));
+            self.has_room_in(&n.kids[i], member.slots[i].ty, cx);
         }
         Some(ty)
     }

@@ -214,6 +214,9 @@ impl<'a> Lowerer<'a> {
             self.vars.push(Var::plain(&s.val, ty, place));
             return Ok(());
         }
+        if matches!(s.target.get(), Some(Ty::Named(check::OF_PARTS, _))) {
+            return self.let_part(s, ty);
+        }
         if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
             let mut spot = self.spot(init)?;
             let to = ty.target();
@@ -270,6 +273,87 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// `let mut rest = &list;` where `rest = &rest[1..];` comes later.
+    fn let_part(&mut self, s: &'a Node, ty: Ty) -> R<()> {
+        let mark = self.vars.len();
+        let alike = self.look_alike(ty.target())?;
+        let (word, own) = self.part_looked_at(&s.kids[1], alike)?;
+        self.leave(mark)?;
+        let [at, part] = [word, own].map(|value| {
+            let local = self.word_local();
+            self.set(local, value);
+            local
+        });
+        self.vars.push(Var {
+            owners: vec![0],
+            ..Var::plain("", alike, Place::Words(vec![Expr::Get(part)]))
+        });
+        self.declare_cursor(&s.val, ty, at)?;
+        if let Some(var) = self.vars.last_mut() {
+            var.part = Some((part, alike));
+        }
+        Ok(())
+    }
+
+    /// The type of a list whose elements are as large as those of `ty` and own nothing.
+    fn look_alike(&self, ty: Ty) -> R<Ty> {
+        fn words(count: usize) -> Option<Ty> {
+            match count {
+                0 | 1 => Some(Ty::I64),
+                _ => Ty::tuple(&[words(count / 2)?, words(count - count / 2)?]),
+            }
+        }
+        let Some(elem) = ty.element().filter(|_| ty != Ty::String) else {
+            return Ok(ty);
+        };
+        if !self.layouts.is_owned(elem) {
+            return Ok(ty);
+        }
+        match words(self.layouts.stride(elem)?) {
+            Some(alike) => Ok(Ty::Vec(alike.leak())),
+            None => internal("no type of this size"),
+        }
+    }
+
+    /// The word of `&list`, `&list[1..]` or the same for a text, and what is to be freed when
+    /// nobody looks at it any more, or zero. What is in the part is still that of the list.
+    fn part_looked_at(&mut self, n: &'a Node, alike: Ty) -> R<(Expr, Expr)> {
+        let of = &n.kids[0];
+        let mark = self.vars.len();
+        let is_part = of.kind == Kind::Index && of.kids[1].kind == Kind::Range;
+        let elem = alike.element().filter(|_| alike != Ty::String);
+        let word = if is_part {
+            let (_, mut words) = self.ends_of(of)?;
+            words.extend(self.blame(of));
+            match elem {
+                Some(e) => self.library("std::vec::slice", Ty::leak_all(&[e]), words),
+                None => self.runtime("std::string::slice", words),
+            }
+        } else {
+            let spot = self.spot(of)?;
+            let word = self.borrowed(spot.place, spot.ty)?;
+            // The part that another variable stands for now is gone when that gets another one.
+            let is_of_part = super::flow::root(of)
+                .and_then(|name| self.find(name))
+                .is_some_and(|var| self.vars[var].part.is_some());
+            if !is_of_part {
+                let word = self.steady(word);
+                self.leave(mark)?;
+                return Ok((word, Expr::Const(0)));
+            }
+            match elem {
+                Some(e) => {
+                    let step = Expr::Const(8 * self.layouts.stride(e)? as i64);
+                    self.runtime("__copy_list", vec![word, step])
+                }
+                None => self.runtime("__clone_text", vec![word]),
+            }
+        };
+        let word = self.steady(word);
+        self.leave(mark)?;
+        Ok((word.clone(), word))
+    }
+
     /// A variable that stands for the place whose word is in the local, and later for others.
     fn declare_cursor(&mut self, name: &'a str, ty: Ty, at: Local) -> R<()> {
         let place = self.place_of(Expr::Get(at), ty)?;
@@ -289,6 +373,15 @@ impl<'a> Lowerer<'a> {
         }
         let ty = self.ty(s)?;
         if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
+            if let (Some((at, _)), Some((part, alike))) =
+                (self.vars[var].cursor, self.vars[var].part)
+            {
+                let (word, own) = self.part_looked_at(&s.kids[0], alike)?;
+                self.drop_value(&Place::Words(vec![Expr::Get(part)]), alike)?;
+                self.set(at, word);
+                self.set(part, own);
+                return Ok(());
+            }
             if let Some((at, _)) = self.vars[var].cursor {
                 let address = self.value_of(&s.kids[0], ty)?.remove(0);
                 self.set(at, address);

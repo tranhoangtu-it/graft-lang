@@ -152,6 +152,13 @@ impl Signatures {
         })
     }
 
+    /// A trait of the program that asks for a function called `name`, the first by its name.
+    pub(crate) fn trait_with(&self, name: &str) -> Option<&str> {
+        let asks = |t: &TraitDef| t.methods.iter().any(|m| m.name == name);
+        let all = self.traits.iter().filter(|(_, t)| asks(t));
+        all.map(|(of, _)| of.as_str()).min()
+    }
+
     /// The constant called `name` that a type with the trait `of` has: the trait it is from and
     /// its type.
     pub(crate) fn const_of(&self, of: Ty, name: &str) -> Option<(Ty, Ty)> {
@@ -235,6 +242,20 @@ impl Signatures {
         }
         let full = self.every.get(function)?;
         Some((full.clone(), self.function(full)?))
+    }
+
+    /// The kinds of whole numbers for which the program has a function of this name.
+    pub(crate) fn kinds_with(&self, function: &str) -> Vec<Ty> {
+        let kinds = [Whole::I32, Whole::I16, Whole::I8, Whole::U8, Whole::U16];
+        let kinds = kinds
+            .into_iter()
+            .chain([Whole::U32, Whole::U64])
+            .map(Ty::Int);
+        let has = |t: &Ty| {
+            let of = format!("<{}>::{function}", t.name());
+            self.impls.contains_key(&of)
+        };
+        kinds.chain([Ty::I64]).filter(has).collect()
     }
 
     /// Whether the program has a function of this name for an `i32` and another for an `i64`.

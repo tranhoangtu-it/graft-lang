@@ -10,13 +10,13 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, RANGE, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
 use super::places::{Looked, Movable};
 use super::variants::Variant;
-use super::{foreign, Checker};
+use super::{foreign, short_floats, Checker};
 
 /// How many bytes a character literal takes in a string, if it is more than one.
 pub(super) fn bytes_of_character(n: &Node) -> Option<usize> {
@@ -122,6 +122,12 @@ fn starts_over(name: &str) -> bool {
         && name != "abs_diff"
 }
 
+/// Whether what a function of numbers without a sign says about a length is a length again.
+fn stays_length(full: &str) -> bool {
+    let name = full.strip_prefix("std::u64::");
+    name.is_some_and(|name| !starts_over(name))
+}
+
 /// Where to look for a function that the module of a type does not have: any collection
 /// can be looked at as a list, and a character is a number.
 fn wider_module(ty: Ty) -> Option<&'static str> {
@@ -171,6 +177,15 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
         (Ty::Vec(_), Ty::Vec(_)) | (Ty::Fn(..), Ty::Fn(..)) => true,
         (a, b) => a == b,
     }
+}
+
+/// Whether it is a map, or what leads to one.
+fn is_map(ty: Ty, cx: &Cx<'_>) -> bool {
+    let mut ty = cx.resolve(ty);
+    while let Some((inner, _)) = ty.behind() {
+        ty = cx.resolve(inner);
+    }
+    matches!(ty, Ty::Named("map" | "BTreeMap", _))
 }
 
 /// Whether a call says that the library is meant: `std::max(a, b)`, or `i64::max(a, b)` for a
@@ -324,7 +339,8 @@ impl<'s> Checker<'s> {
             looked = self.of_wide_owner(n, whole_name, cx)?;
         }
         if method && same.is_some() {
-            looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
+            let first = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            looked = Some(self.as_position(first, written, cx));
         }
         let has_own = looked.as_ref().is_some_and(|l| {
             let mut ty = cx.resolve(l.ty);
@@ -332,7 +348,8 @@ impl<'s> Checker<'s> {
             while let Some((inner, _)) = ty.behind() {
                 ty = cx.resolve(inner);
             }
-            self.sigs.has_own(ty, written) || self.function_by_trait(ty, written, cx).is_some()
+            self.sigs.has_own(ty, written) && !self.is_by_itself(n, ty, cx)
+                || self.function_by_trait(ty, written, cx).is_some()
         });
         // With a dot, a value of the library has what the library says, under the name it has
         // here: no function of the program is called that way in Rust.
@@ -376,6 +393,7 @@ impl<'s> Checker<'s> {
                 Some(known) => known,
                 None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?,
             };
+            let looked = self.as_position(looked, name, cx);
             let looked = match name {
                 "clone" => looked,
                 _ => self.through(&n.kids[0], looked, cx),
@@ -435,8 +453,18 @@ impl<'s> Checker<'s> {
                 t => t,
             });
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
+            let looked = self.as_position(looked, name, cx);
             Some(self.receiver(&n.kids[0], name, looked, cx))
         };
+        let of_map = first.as_ref().is_some_and(|l| is_map(l.ty, cx));
+        let is_place = matches!(
+            name,
+            "element_positions" | "place_at" | "first_mut" | "last_mut" | "find_mut"
+        );
+        if method && is_place && of_map {
+            self.error(cx, "E0407", n, crate::parser::BY_KEYS.to_string(), None);
+            return None;
+        }
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.
         if let Some(open @ Ty::Infer(_)) = first.as_ref().map(|l| cx.resolve(l.ty)) {
             let elem = cx.fresh();
@@ -508,25 +536,38 @@ impl<'s> Checker<'s> {
                 return Some(made);
             }
         }
-        let Some(callee) = found else {
+        let Some(mut callee) = found else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
         let of = first.as_ref().map(|l| cx.resolve(l.ty));
-        let is_number = matches!(of, Some(Ty::I64 | Ty::Unkinded(_)));
-        if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
-            return None;
+        if let Some(of) = of.filter(|_| callee.full.contains('<')) {
+            if !self.is_kind_known(&n.kids[0], of, name, cx) {
+                return None;
+            }
+            if matches!(of, Ty::Unkinded(_)) {
+                // Now that it has a kind, the function is the one for that.
+                let known = self.resolve_callee(n, name, method, first.as_ref(), cx);
+                callee = known.unwrap_or(callee);
+            }
         }
-        let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
-        let stays = of_length && callee.full.starts_with("std::u64::") && !starts_over(name);
+        let stays = of == Some(LEN) && !self.sigs.runtime && stays_length(&callee.full);
         let made = self.call_function(n, name, callee, first, want, cx)?;
         if !stays {
             return Some(made);
         }
-        // Asked of a number without a sign, the answer is a length again.
         let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
         cx.note(n, made);
         Some(made)
+    }
+
+    /// What a function `name` is called on. A number that was only used as a position so far is
+    /// one for a function that goes by the kind of its number.
+    fn as_position(&self, looked: Looked, name: &str, cx: &mut Cx<'_>) -> Looked {
+        if !cx.is_position(looked.ty) || !leaves_range(name) && !self.sigs.has_own(LEN, name) {
+            return looked;
+        }
+        Looked { ty: LEN, ..looked }
     }
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
@@ -699,8 +740,10 @@ impl<'s> Checker<'s> {
             .filter(|_| method)
             .and_then(module_of_type)
             .map(|m| format!("{m}::{name}"));
-        // The functions written into an `impl` of the type come before all others.
-        let own = got.and_then(|t| self.sigs.own_name(t, name));
+        // The functions written into an `impl` of the type come before all others, but for those
+        // that a number has by itself.
+        let own = got.filter(|t| !self.is_by_itself(n, *t, cx));
+        let own = own.and_then(|t| self.sigs.own_name(t, name));
         let by_trait = got.and_then(|t| Some((t, self.function_by_trait(t, name, cx)?)));
         let own = match &by_trait {
             Some((_, (full, _))) => Some(full.clone()),
@@ -758,6 +801,11 @@ impl<'s> Checker<'s> {
                 let goes_through = match p {
                     Ty::Named("iter", _) => self.values_of(g).is_some(),
                     Ty::Slice(_, false) => is_chain && c.full.starts_with("std::vec::"),
+                    // `round(1.5)` in a program with `fn round(x: f32)` is that function, and
+                    // the literal is an `f32`.
+                    _ if !method && !is_library(&c.full) => {
+                        short_floats::others_of(g).any(|g| could_take(*p, g))
+                    }
                     _ => false,
                 };
                 c.sig.params.len() == n.kids.len() && (could_take(*p, g) || goes_through)
@@ -805,6 +853,9 @@ impl<'s> Checker<'s> {
         let from = usize::from(first.is_some());
         for i in from..n.kids.len() {
             self.child(n, i, cx, |c, a, cx| c.peel(a, None, cx));
+        }
+        if first.is_some_and(|l| self.lacks_itself(n, l, cx)) {
+            return;
         }
         if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
             let ty = cx.resolve(l.ty);
@@ -921,6 +972,11 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let sig = callee.sig;
         self.count(n, name, sig.params.len(), cx)?;
+        if callee.full.split("::").next() != Some(crate::defs::LIBRARY) {
+            for (a, param) in n.kids.iter().zip(&sig.params) {
+                self.has_room_in(a, *param, cx);
+            }
+        }
         if callee.full == "std::string::push" {
             // A number is a byte, and a character is all bytes it takes.
             let added = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;
@@ -1075,7 +1131,8 @@ impl<'s> Checker<'s> {
             self.arguments(n, &sig.params, first, &kept, cx);
             Self::note_chain(n, sig.ret, cx);
             Self::note_lent(sig.ret, cx);
-            return Some(Self::given_back(sig.ret, sig.never, cx));
+            let ret = cx.given_by_library(n, sig.ret);
+            return Some(Self::given_back(ret, sig.never, cx));
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
         let mut written = std::mem::take(&mut cx.type_args).unwrap_or_default();
@@ -1096,7 +1153,10 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
-        if cx.reads && !cx.is_of_library {
+        if cx.has_kinds
+            && self.sigs.makes_any(crate::defs::last_part(&callee.full))
+            && !cx.is_of_library
+        {
             cx.made
                 .extend(args.iter().map(|t| (*t, callee.full.clone())));
         }
@@ -1120,7 +1180,19 @@ impl<'s> Checker<'s> {
         for (i, of) in &sig.bounds {
             self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
         }
+        // `"7".parse().unwrap_or(18446744073709551615)` for an `i128`
+        let wide = want.filter(|t| t.is_wide() && n.kids.iter().any(super::wide::is_large));
+        if let (Ty::Infer(_), Some(wide)) = (ret, wide) {
+            cx.unify(ret, wide);
+        }
         self.adopt(ret, want, cx);
+        if let Some(kind) = want.map(|t| cx.resolve(t)).filter(|t| t.is_whole()) {
+            // `let sum: u8 = v.iter().fold(0, |a, b| ..);`, whose lambda goes by the kind of `a`.
+            let starts = |(a, p): (&Node, &Ty)| *p == ret && super::exprs::is_int_literal(a);
+            if matches!(ret, Ty::Infer(_)) && n.kids.iter().zip(&params).any(starts) {
+                cx.unify(ret, kind);
+            }
+        }
         cx.note_target(n, &callee.full, &args);
         let kept = match self.as_objects(sig, callee.of, n, cx) {
             Some((params, ret)) => self.kept_lambdas(n, &params, ret, cx),
@@ -1355,7 +1427,7 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
-            let asked = match is_of_library && !receiver {
+            let asked = match is_of_library && (!receiver || *param == RANGE) {
                 true => cx.asked_by_library(n, i, *param),
                 false => *param,
             };
@@ -1482,6 +1554,9 @@ impl<'s> Checker<'s> {
             Ty::Slice(_, m) => (param, m),
             _ => {
                 self.handed_over(a, param, known, cx);
+                if let Some(got) = a.ty.get().filter(|_| !is_of_library) {
+                    cx.goes_where_written(param, got);
+                }
                 return None;
             }
         };

@@ -1,0 +1,23 @@
+0
+0
+Player { points: 0, name: "" }
+1 4
+{"a": Player { points: 0, name: "" }, "b": Player { points: 0, name: "" }, "c": Player { points: 0, name: "" }, "d": Player { points: 2, name: "" }, "e": Player { points: 1, name: "x" }}
+0
+8 6
+true None
+{1: None, 2: None}
+0 []
+0 [2, 3] {1: [], 2: [], 3: [], 4: [1, 2]}
+None {1: [], 2: [], 3: [], 4: [10, 20], 5: [], 6: []}
+7
+0 {'a': 0}
+2
+8 3
+a 3
+b 8
+{'a': 3, 'b': 8, 'c': 4}
+1 None
+{1: {2: 1}, 3: {}, 4: {}}
+[]
+{1: {}}

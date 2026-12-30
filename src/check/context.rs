@@ -441,20 +441,19 @@ pub(super) struct Cx<'a> {
     /// go with them, as long as the first is not known. The third says by which function a
     /// type of the program does that.
     pub(super) readings: Vec<(Ty, Ty, &'static str)>,
-    /// Whether the function makes a value of something by a call that leaves it to the place of
-    /// the value which type that is. Only then are its whole numbers without a kind.
-    pub(super) reads: bool,
-    /// The types of all that was made in such a way.
+    /// Whether whole numbers as they are written have no kind of their own here, see
+    /// `unkinded.rs`.
+    pub(super) has_kinds: bool,
+    /// A whole number of one kind went where the program wrote another one.
+    pub(super) mixes: bool,
+    /// The types of what was made by a call that leaves it to the place of the value which type
+    /// that is.
     pub(super) read: Vec<Ty>,
     /// The same for what functions of the program gave, with their names: whether it was read is
     /// looked at only if nothing says what it is.
     pub(super) made: Vec<(Ty, String)>,
-    /// The numbers without a kind, and those of them that were used as a position or a count.
-    pub(super) unkinded: Vec<u32>,
-    pub(super) positions: Vec<u32>,
-    /// Those of them that are the ends of a range as a value, which has no room for a number of
-    /// 128 bits.
-    pub(super) in_ranges: Vec<u32>,
+    /// The numbers without a kind, in the order in which they were met.
+    pub(super) unkinded: Vec<super::unkinded::Unkinded>,
     /// Errors that leave the function by a `?` and whose types are not known yet.
     pub(super) leaving: Vec<Leaving<'a>>,
     /// The places that values which are places themselves were made of, in the order in
@@ -476,6 +475,9 @@ pub(super) struct Cx<'a> {
     pub(super) origins: HashMap<usize, Vec<usize>>,
     /// The variables that can stand for another place later.
     pub(super) cursors: HashSet<usize>,
+    /// Those of them that also come to stand for a part of a list or of a text, which has
+    /// room of its own as long as they do.
+    pub(super) part_cursors: HashSet<usize>,
     /// The variables that these came to stand for a place in so far.
     pub(super) come_to: HashSet<(usize, usize)>,
     /// The names whose places were copied for a value, by the addresses of their nodes.
@@ -555,12 +557,11 @@ impl<'a> Cx<'a> {
             doubts: Vec::new(),
             demands: Vec::new(),
             readings: Vec::new(),
-            reads: false,
+            has_kinds: false,
+            mixes: false,
             read: Vec::new(),
             made: Vec::new(),
             unkinded: Vec::new(),
-            positions: Vec::new(),
-            in_ranges: Vec::new(),
             leaving: Vec::new(),
             lent: Vec::new(),
             lent_to_call: Vec::new(),
@@ -574,6 +575,7 @@ impl<'a> Cx<'a> {
             is_of_library: false,
             origins: HashMap::new(),
             cursors: HashSet::new(),
+            part_cursors: HashSet::new(),
             come_to: HashSet::new(),
             copied: HashSet::new(),
             taken_over: HashSet::new(),
@@ -916,6 +918,18 @@ impl<'a> Cx<'a> {
     pub(super) fn is_inside(&self, taker: Option<usize>) -> bool {
         let mut holds = self.held.iter().filter(|h| h.taker == taker);
         taker.is_some() && holds.any(|h| self.is_needed(h))
+    }
+
+    /// Whether something looks into the part of a list that this variable stands for, other than
+    /// one that has parts of its own.
+    pub(super) fn is_part_in_use(&self, var: usize) -> bool {
+        self.held.iter().any(|h| {
+            let has_own = matches!(&h.cursor, Some((of, _)) if self.part_cursors.contains(of));
+            !has_own
+                && self.looks_into(h, var, "")
+                && h.taker.is_none_or(|t| self.takers[t].looks)
+                && self.is_needed(h)
+        })
     }
 
     /// What looks into a variable at this point.

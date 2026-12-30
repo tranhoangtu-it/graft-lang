@@ -66,7 +66,7 @@ fn __reduce(x: f64) -> __Angle {
 // The same for a number of any size, whose product with 2 / pi is worked out in whole
 // numbers of 24 bits. Whole turns are left out, so 9 of them are enough.
 fn __reduce_large(x: f64) -> __Angle {
-    let bits = f64::abs(x).to_bits();
+    let bits = __word(f64::abs(x));
     let mask = 0xFFFFFF;
     let digits = bits & (1 << 52) - 1 | 1 << 52;
     let power = (bits >> 52) - 1075;
@@ -109,15 +109,17 @@ fn __reduce_large(x: f64) -> __Angle {
         }
     }
 
+    // No number is so close to a right angle that the first three are all 0.
     let mut start = 1;
-    while start < 5 && q[start] == 0 {
+    while start < 3 && q[start] == 0 {
         start += 1;
     }
-    // Times pi / 2.
-    let mut p: [i64; 4] = [0; 4];
+    // Times pi / 2. The first digit can be as small as 1, and then the four that are kept
+    // have no room to spare: the fifth is there for what it carries into them.
+    let mut p: [i64; 5] = [0; 5];
     sum = 0;
-    for back in 0..4 {
-        let place = 3 - back;
+    for back in 0..5 {
+        let place = 4 - back;
         for i in 0..place + 1 {
             sum += q[start + i] * __HALF_PI[place - i];
         }
@@ -170,9 +172,25 @@ fn cos(x: f64) -> f64 {
     if is_finite(x) { __sin_turned(x, 1) } else { NAN }
 }
 
+// The sine and the cosine.
+fn sin_cos(x: f64) -> (f64, f64) {
+    if !is_finite(x) {
+        return (NAN, NAN);
+    }
+    let a = __reduce(x);
+    let s = __sin_part(a.high, a.low);
+    let c = __cos_part(a.high, a.low);
+    let turns = a.turns & 3;
+    if turns == 0 { (s, c) } else if turns == 1 { (c, -s) } else if turns == 2 { (-s, -c) } else { (-c, s) }
+}
+
 fn tan(x: f64) -> f64 {
     if !is_finite(x) {
         return NAN;
+    }
+    // So small an angle is its tangent, with its sign also when it is 0.
+    if abs(x) < 7.450580596923828e-9 {
+        return x;
     }
     let angle = __reduce(x);
     let is_odd = angle.turns & 1 == 1;
@@ -254,6 +272,87 @@ fn atan(x: f64) -> f64 {
     __with_sign(high - (t * (odd + even) - low - t), x)
 }
 
+// The angles whose tangents are 0, 1/32, ..., 1: for each the closest number there is
+// and what that lacks. Printed by `tools/angle_tables.py`.
+const __ANGLES: vec<i64> = [
+    0x0000000000000000, 0x0000000000000000, 0x3F9FFD55BBA97625, 0xBC35EC431444912C,
+    0x3FAFF55BB72CFDEA, 0xBC3C934D86D23F1D, 0x3FB7EE182602F10F, 0xBC5CFB654C0C3D98,
+    0x3FBFD5BA9AAC2F6E, 0xBC4CD37686760C17, 0x3FC3D6EEE8C6626C, 0x3C661A3B0CE9281B,
+    0x3FC7B97B4BCE5B02, 0x3C5347B0B4F881CA, 0x3FCB90D7529260A2, 0x3C217B10D2E0E5AB,
+    0x3FCF5B75F92C80DD, 0x3C68AB6E3CF7AFBD, 0x3FD18BF5A30BF178, 0x3C630CA4748B1BF9,
+    0x3FD362773707EBCC, 0xBC6963A544B672D8, 0x3FD530AD9951CD4A, 0xBC62566480884082,
+    0x3FD6F61941E4DEF1, 0xBC7C63AAE6F6E918, 0x3FD8B24D394A1B25, 0x3C7B6D0BA3748FA8,
+    0x3FDA64EEC3CC23FD, 0xBC724DEC1B50B7FF, 0x3FDC0DB4C94EC9F0, 0xBC7CC1CE70934C34,
+    0x3FDDAC670561BB4F, 0x3C7A2B7F222F65E2, 0x3FDF40DD0B541418, 0xBC6A3992DC382A23,
+    0x3FE0657E94DB30D0, 0xBC7D5B495F6349E6, 0x3FE1255D9BFBD2A9, 0xBC52BDAEE1C0EE35,
+    0x3FE1E00BABDEFEB4, 0xBC5928DF287A668F, 0x3FE2958E59308E31, 0xBC709E73B0C6C087,
+    0x3FE345F01CCE37BB, 0x3C81021137C71102, 0x3FE3F13FB89E96F4, 0x3C7ECF8B492644F0,
+    0x3FE4978FA3269EE1, 0x3C72419A87F2A458, 0x3FE538F57B89061F, 0xBC81BB74ABDA520C,
+    0x3FE5D58987169B18, 0x3C60028E4BC5E7CA, 0x3FE66D663923E087, 0xBC76EA6FEBE8BBBA,
+    0x3FE700A7C5784634, 0xBC78C34D25AADEF6, 0x3FE78F6BBD5D315E, 0x3C8406A089803740,
+    0x3FE819D0B7158A4D, 0xBC7BF76229D3B917, 0x3FE89FF5FF57F1F8, 0xBC855B9A5E177A1B,
+    0x3FE921FB54442D18, 0x3C81A62633145C07,
+];
+
+// `base + base_low` and, `turn` times (1 or -1), the angle whose tangent is
+// `small / big`, rounded once. Both numbers are positive and `small` is not the greater.
+//
+// The method is not fdlibm's, whose `atan2` rounds the quotient before it takes the
+// angle and is the number beside the closest one in a fifth of all cases. Here the
+// quotient is never rounded: with `c`, the closest of the 33 tangents above,
+//
+//     small / big = tan(angle of c + angle of t),  t = (small - c big) / (big + c small),
+//
+// and `t` is kept with what its division leaves. It is 1/64 at most, so five terms of
+// its series are enough and what they round is far below the last place.
+fn __angle_from(base: f64, base_low: f64, turn: f64, small: f64, big: f64) -> f64 {
+    let quotient = small / big;
+    // So small a tangent is its angle.
+    if quotient < 9.313225746154785e-10 {
+        let sum = base + turn * quotient;
+        return sum + (base - sum + turn * quotient + base_low);
+    }
+    // The halves below need room at both ends.
+    if !(big > 3.8725919148493183e-121 && big < 3.273390607896142e150) {
+        let room = __power_of_two(if big < 1.0 { 600 } else { -600 });
+        return __angle_from(base, base_low, turn, small * room, big * room);
+    }
+    // The closest multiple of 1/32: from 2^47 on there are no other numbers.
+    let c = quotient + 140737488355328.0 - 140737488355328.0;
+    let at = to_i64(c * 32.0);
+    // `c` has 6 bits, so its products with the halves of a number are exact.
+    // small - c big, as `above + above_low`: the difference is exact as well, because
+    // the two are less than a factor of 2 apart.
+    let big_high = __short(big);
+    let above = small - c * big_high;
+    let above_low = c * (big_high - big);
+    // big + c small, as `below + below_low`, with what the product and the sum round away.
+    let small_high = __short(small);
+    let c_small = c * small;
+    let below = big + c_small;
+    let below_low = big - below + c_small + (c * small_high - c_small + c * (small - small_high));
+    // Their quotient: 26 bits of it, whose products with the halves of `below` are exact,
+    // and the rest from what those leave of `above`. One division serves both.
+    let per_below = 1.0 / below;
+    let t = (above + above_low) * per_below;
+    let t_high: f64 = __own(__word(t) & 0xFFFFFFFFF8000000);
+    let below_high: f64 = __own(__word(below) & 0xFFFFFFFFF8000000);
+    let left = above - t_high * below_high - t_high * (below - below_high);
+    let t_low = (left + above_low - t_high * below_low) * per_below;
+    // The angle of t is t - t^3 / 3 + t^5 / 5 - ...
+    let z = t * t;
+    let w = z * z;
+    let curve = t * z * (0.3333333333333333 - z * 0.2
+        + w * (0.14285714285714285 - z * 0.1111111111111111 + w * 0.09090909090909091));
+    let known: f64 = __own(__ANGLES[at * 2]);
+    let known_low: f64 = __own(__ANGLES[at * 2 + 1]);
+    let angle = known + t_high;
+    let angle_low = known - angle + t_high + (known_low + t_low - curve);
+    let turned = turn * angle;
+    let sum = base + turned;
+    sum + (base - sum + turned + (base_low + turn * angle_low))
+}
+
 // The angle of the point `x`, `y` seen from the origin, from -pi to pi.
 fn atan2(y: f64, x: f64) -> f64 {
     if is_nan(x) || is_nan(y) {
@@ -263,15 +362,23 @@ fn atan2(y: f64, x: f64) -> f64 {
     if y == 0.0 {
         return if is_left { __with_sign(PI, y) } else { y };
     }
-    if abs(y) == INFINITY && abs(x) == INFINITY {
-        return __with_sign(if is_left { 2.356194490192345 } else { 0.7853981633974483 }, y);
+    let mut wide = abs(x);
+    let mut tall = abs(y);
+    if wide == INFINITY && tall == INFINITY {
+        wide = 1.0;
+        tall = 1.0;
     }
-    // A point below the axis has the angle of the one above it with another sign.
-    let above = if x == 0.0 { 1.5707963267948966 } else { atan(abs(y / x)) };
-    if is_left && x != 0.0 {
-        return __with_sign(PI - (above - 1.2246467991473531772e-16), y);
+    // A point below the axis has the angle of the one above it with another sign. The
+    // angle is counted from the closest of the two axes: a quotient above 1 would lose
+    // its digits.
+    let turn = if is_left { -1.0 } else { 1.0 };
+    if tall > wide {
+        return __with_sign(__angle_from(1.5707963267948966, 6.123233995736766e-17, -turn, wide, tall), y);
     }
-    __with_sign(above, y)
+    if is_left {
+        return __with_sign(__angle_from(PI, 1.2246467991473532e-16, -1.0, tall, wide), y);
+    }
+    __with_sign(__angle_from(0.0, 0.0, 1.0, tall, wide), y)
 }
 
 fn __asin_rest(z: f64) -> f64 {
@@ -328,16 +435,4 @@ fn acos(x: f64) -> f64 {
 
 fn log(x: f64, base: f64) -> f64 {
     ln(x) / ln(base)
-}
-
-fn sinh(x: f64) -> f64 {
-    (exp(x) - exp(-x)) / 2.0
-}
-
-fn cosh(x: f64) -> f64 {
-    (exp(x) + exp(-x)) / 2.0
-}
-
-fn tanh(x: f64) -> f64 {
-    if x > 20.0 { 1.0 } else if x < -20.0 { -1.0 } else { 1.0 - 2.0 / (exp(2.0 * x) + 1.0) }
 }

@@ -18,16 +18,19 @@ mod exprs;
 mod foreign;
 mod formats;
 mod handles;
+mod inherent;
 mod iterators;
 mod json;
 mod lambdas;
 mod lending;
 mod lent;
+mod literals;
 mod lost;
 mod matches;
 mod objects;
 mod operators;
 mod places;
+mod rust_kinds;
 mod short_floats;
 mod special;
 mod stmts;
@@ -62,6 +65,7 @@ pub(crate) use conversions::{ANY_ERROR, SAME};
 pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
+pub(crate) use lending::OF_PARTS;
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
@@ -118,9 +122,11 @@ pub(crate) fn check_noting(
         implied: Vec::new(),
         asking: Vec::new(),
         open_lets: HashSet::new(),
+        found: HashMap::new(),
         known: HashMap::new(),
+        is_mixed: false,
+        mixes: false,
         passed: None,
-        reads: false,
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
@@ -154,13 +160,18 @@ struct Checker<'s> {
     asking: Vec<(Ty, Ty)>,
     /// The `let`s of the function, by address, whose type was not complete where they stand.
     open_lets: HashSet<usize>,
-    /// What an earlier look at the function found out about them.
+    /// What the looks at the function found out about them so far.
+    found: HashMap<usize, Ty>,
+    /// What the looks before this one did.
     known: HashMap<usize, Ty>,
+    /// The function puts whole numbers of one kind where another is written, which Rust takes
+    /// nowhere. So a number without a type is an `i64` in it.
+    is_mixed: bool,
+    /// The same, as the last look at it found out.
+    mixes: bool,
     /// The fields that were followed last lie behind a handle, which says whether they can
     /// change.
     passed: Option<places::Writable>,
-    /// Whether the function reads a value whose type its place says, see `unkinded.rs`.
-    reads: bool,
 }
 
 /// How often a function is looked at again because more is known about its variables.
@@ -408,16 +419,14 @@ impl<'s> Checker<'s> {
 
     fn check_item(&mut self, item: &Node) {
         // What a name meant the last time it was checked may be no more.
-        fn forget(n: &Node, sigs: &Signatures, reads: &mut bool) {
+        fn forget(n: &Node) {
             n.target.clear();
             if n.ty.behind().is_some() {
                 n.ty.clear();
             }
-            *reads = *reads || unkinded::is_reading(n, sigs);
-            n.kids.iter().for_each(|k| forget(k, sigs, reads));
+            n.kids.iter().for_each(forget);
         }
-        self.reads = false;
-        forget(item, self.sigs, &mut self.reads);
+        forget(item);
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
@@ -427,39 +436,45 @@ impl<'s> Checker<'s> {
                 self.check_fn(item);
                 // `let mut found = [];` says nothing about what is in the list, and what does
                 // can come after the first use of it.
-                for _ in 1..MAX_LOOKS {
-                    if self.diags.len() == before || !self.learned(item) {
+                let mut looks = 1;
+                loop {
+                    let has_more = self.diags.len() > before && self.found != self.known;
+                    if std::mem::take(&mut self.mixes) && !self.is_mixed {
+                        self.is_mixed = true;
+                        self.found.clear();
+                        looks = 0;
+                    } else if !has_more || looks == MAX_LOOKS {
                         break;
                     }
+                    self.known.clone_from(&self.found);
                     self.diags.truncate(before);
-                    forget(item, self.sigs, &mut self.reads);
+                    forget(item);
                     self.check_fn(item);
+                    looks += 1;
                 }
             }
         }
     }
 
-    /// Whether more is known now about variables whose types were not complete.
-    fn learned(&mut self, f: &Node) -> bool {
-        fn collect(n: &Node, open: &HashSet<usize>, found: &mut HashMap<usize, Ty>) {
-            let at = std::ptr::from_ref(n) as usize;
-            if let (true, Some(ty)) = (open.contains(&at), n.ty.get()) {
-                // What is not known has another number in every look.
-                let ty = ty.map(&mut |t| matches!(t, Ty::Infer(_)).then_some(Ty::Infer(0)));
-                if ty != Ty::Infer(0) {
-                    found.insert(at, ty);
-                }
+    /// Keeps what was found out about variables whose types were not complete, before anything is
+    /// assumed about the kinds of numbers that nothing has decided yet.
+    #[cold]
+    fn learn(&mut self, cx: &Cx<'_>) {
+        for n in &cx.open {
+            let at = std::ptr::from_ref::<Node>(n) as usize;
+            let Some(ty) = n.ty.get().filter(|_| self.open_lets.contains(&at)) else {
+                continue;
+            };
+            // What is not known has another number in every look.
+            let ty = cx.resolve(ty).map(&mut |t| match t {
+                Ty::Infer(_) => Some(Ty::Infer(0)),
+                Ty::Unkinded(_) => Some(Ty::Unkinded(0)),
+                _ => None,
+            });
+            if !matches!(ty, Ty::Infer(_) | Ty::Unkinded(_)) {
+                self.found.insert(at, ty);
             }
-            n.kids.iter().for_each(|k| collect(k, open, found));
         }
-        if self.open_lets.is_empty() {
-            return false;
-        }
-        let mut found = HashMap::new();
-        collect(f, &self.open_lets, &mut found);
-        let has_more = found != self.known;
-        self.known = found;
-        has_more
     }
 
     /// Reports type parameters that are declared twice.
@@ -565,6 +580,9 @@ impl<'s> Checker<'s> {
                 self.mismatch(&cx, &item.kids[1], want, got, "constant");
             }
         }
+        if !self.sigs.runtime {
+            self.has_room_in(&item.kids[1], want, &cx);
+        }
         if self.diags.len() == before {
             let module = defs::module_of(&item.val);
             if let Err((at, msg)) = evaluate(self.sigs, module, &item.kids[1], want) {
@@ -581,7 +599,7 @@ impl<'s> Checker<'s> {
         }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
-        cx.reads = self.reads;
+        cx.has_kinds = !self.sigs.runtime && !self.is_mixed || unkinded::has_reading(f, self.sigs);
         self.check_bounds(f, &mut cx);
         let mut first = None;
         for (i, p) in f.kids[0].kids.iter().enumerate() {
@@ -619,6 +637,9 @@ impl<'s> Checker<'s> {
         cx.path = vec![(Kind::Fn, 3)];
         let body = &f.kids[3];
         self.block(body, &mut cx);
+        if !self.sigs.runtime {
+            self.has_room_in(body, cx.ret, &cx);
+        }
         if f.kids[1].val == crate::ast::NEVER && cx.flow.reachable {
             let msg = format!(
                 "function `{}` is declared not to come back (`-> !`), but its end can be reached",
@@ -635,6 +656,7 @@ impl<'s> Checker<'s> {
             self.error(&cx, "E0205", body, msg, None);
         }
         self.close_notes(self.diags.len() == before, &mut cx);
+        self.mixes = cx.mixes;
         cx.path = vec![(Kind::Fn, 3)];
         if self.diags.len() == before {
             self.check_generator(f, &cx);
@@ -730,6 +752,9 @@ impl<'s> Checker<'s> {
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
     fn close_notes<'a>(&mut self, is_clean: bool, cx: &mut Cx<'a>) {
+        if !is_clean {
+            self.learn(cx);
+        }
         self.settle_kinds(cx);
         self.settle_leaving(cx);
         self.keep_promises(cx);
