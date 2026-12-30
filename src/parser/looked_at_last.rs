@@ -1,9 +1,10 @@
 //! `println!("{v:?} {:?}", v.pop())`: Rust works out what follows the text first, and looks at the
 //! variables in its braces last. Here the values go from left to right, so one that follows the
-//! text and changes such a variable is worked out before: `{ let value_1 = v.pop(); .. }`.
+//! text and changes such a variable is worked out before: `{ let value_1 = v.pop(); .. }`. So is one
+//! that the text needs before one that stands in front of it, as in `{b} {t} {a}`, or several times.
 
-use super::Parser;
-use crate::ast::{Kind, Node};
+use super::{habits, Parser};
+use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 use crate::template;
 
@@ -64,48 +65,63 @@ impl Parser {
         Node::new(Kind::Match, "", vec![value, arm]).at(span)
     }
 
-    /// What is worked out before the macro `name` with these arguments, which get names for it.
-    pub(super) fn worked_out_before(&self, name: &str, args: &mut [Node]) -> Vec<Node> {
-        let at = match name {
-            "write" | "writeln" | "assert" | "debug_assert" => 1,
-            "assert_eq" | "assert_ne" | "debug_assert_eq" => 2,
-            _ => 0,
-        };
-        let Some(text) = args.get(at).filter(|a| a.kind == Kind::Str) else {
-            return Vec::new();
-        };
-        let values = &args[at + 1..];
+    /// What is worked out before the text of a macro is put together, from the values that follow
+    /// it, which get names for that. The text has numbers for those with a name of their own.
+    /// `elements` are the places of the values that end in a call which gives an `Option` in Rust.
+    pub(super) fn worked_out_before(
+        &self,
+        text: &mut Node,
+        values: &mut [Node],
+        elements: &[Span],
+    ) -> Vec<Node> {
         if values.is_empty() || !text.val.contains('{') {
             return Vec::new();
         }
         let shown = template::shown_names(&text.val);
-        let changes = |v: &Node| self.changes_any(v, &shown);
-        let Some(last) = values.iter().rposition(changes) else {
+        let uses = template::uses(&text.val);
+        let changing = values.iter().rposition(|v| self.changes_any(v, &shown));
+        let moved = template::last_moved(values, &uses);
+        if changing.is_none() && moved.is_some() {
+            // `{1} {0}` says it as well where every value has a number.
+            if let Some(numbered) = template::numbered(&text.val) {
+                text.val = numbered;
+                return Vec::new();
+            }
+        }
+        let Some(last) = changing.max(moved) else {
             return Vec::new();
         };
         let mut end = String::new();
         while (0..=last).any(|i| {
             let name = format!("value_{}{end}", i + 1);
-            shown.contains(&name) || args.iter().any(|a| mentions(a, &name))
+            shown.contains(&name) || values.iter().any(|v| mentions(v, &name))
         }) {
             end.push('_');
         }
         let mut before = Vec::new();
-        for (i, value) in args[at + 1..=at + 1 + last].iter_mut().enumerate() {
-            // A place or a literal is the same before and after.
-            let is_done = value.kids.is_empty() || matches!(value.kind, Kind::Field | Kind::Ref);
-            if is_done {
+        for (i, value) in values[..=last].iter_mut().enumerate() {
+            if template::is_still(value) {
                 continue;
             }
             let (name, span) = (format!("value_{}{end}", i + 1), value.span);
             let named = Node::new(Kind::Var, &name, vec![]).at(span);
             let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
-            let value = std::mem::replace(value, named);
+            let mut value = std::mem::replace(value, named);
+            // The value itself gets the name, and what has been lent is lent again below.
+            while value.kind == Kind::Ref && value.val == "&" && !template::is_still(&value) {
+                value = value.kids.swap_remove(0);
+            }
+            if elements.contains(&span) {
+                let is_quoted = uses.iter().any(|(at, quoted)| *at == i && *quoted);
+                value = match is_quoted {
+                    true => habits::as_option(value),
+                    false => habits::as_element(value),
+                };
+            }
             before.push(Node::new(Kind::Let, name, vec![unknown, value]).at(span));
         }
         before
     }
-
     /// Whether working out `n` can change one of these variables.
     fn changes_any(&self, n: &Node, names: &[String]) -> bool {
         let is_one = |root: Option<&str>| root.is_some_and(|r| names.iter().any(|n| n == r));

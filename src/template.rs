@@ -18,7 +18,6 @@
 //! canonical text has the short ones in it. A literal with `\\{` in it is just a text.
 
 use crate::ast::{Category, Kind, Node, Span};
-use crate::defs::RESERVED_PREFIX;
 use crate::parser::parse_snippet;
 
 /// How to write one value.
@@ -326,9 +325,9 @@ pub(crate) fn is_even(pieces: &[Piece]) -> bool {
     values.all(|at| Some(at) == first)
 }
 
-/// The template with a number in every placeholder, for values with these names that stand after
-/// `count` others. `None` when a placeholder holds a value itself or takes several.
-pub(crate) fn numbered(template: &str, names: &[&str], count: usize) -> Option<String> {
+/// The template with a number in every placeholder. `None` when one holds a value itself or takes
+/// several.
+pub(crate) fn numbered(template: &str) -> Option<String> {
     let mut text = String::new();
     let mut next = 0;
     for raw in split(template).ok()? {
@@ -339,13 +338,12 @@ pub(crate) fn numbered(template: &str, names: &[&str], count: usize) -> Option<S
             }
             Raw::Hole(name, how) => (name, how),
         };
-        let at = match names.iter().position(|n| *n == name) {
-            Some(at) => count + at,
-            None if name.is_empty() => {
+        let at = match name.is_empty() {
+            true => {
                 next += 1;
                 next - 1
             }
-            None => name.parse().ok()?,
+            false => name.parse().ok()?,
         };
         if !is_numbered(&at.to_string(), &how) {
             return None;
@@ -356,13 +354,95 @@ pub(crate) fn numbered(template: &str, names: &[&str], count: usize) -> Option<S
     Some(text)
 }
 
-/// Whether working the value out can do something that others see, as far as its form says.
-pub(crate) fn acts(value: &Node) -> bool {
-    let is_call = value.kind == Kind::Call && !value.val.starts_with('.');
-    is_call && !matches!(&*value.val, "len" | "to_string" | "clone" | "format")
-        || value.kids.iter().any(acts)
+/// The values a template asks for by their numbers, in the order it needs them, and whether each
+/// is written with `?`. A width stands before the value it is for.
+pub(crate) fn uses(template: &str) -> Vec<(usize, bool)> {
+    let mut found = Vec::new();
+    let mut next = 0;
+    for raw in split(template).unwrap_or_default() {
+        let Raw::Hole(name, how) = raw else {
+            continue;
+        };
+        let (how, names) = without_names(&how);
+        let Some(spec) = spec(&how) else {
+            continue;
+        };
+        found.extend(names.iter().filter_map(|n| Some((n.parse().ok()?, false))));
+        let own = match name.is_empty() {
+            true => spec.takes().saturating_sub(names.len()),
+            false => 0,
+        };
+        found.extend((next..next + own).map(|i| (i, spec.quoted)));
+        next += own;
+        found.extend(name.parse().ok().map(|at| (at, spec.quoted)));
+    }
+    found
 }
 
+/// Functions that nobody sees a trace of, on a value and by themselves.
+const LOOKS: [&str; 16] = [
+    "len",
+    "to_string",
+    "clone",
+    "format",
+    "is_empty",
+    "is_some",
+    "is_none",
+    "iter",
+    "as_str",
+    "as_ref",
+    "to_uppercase",
+    "to_lowercase",
+    "trim",
+    "abs",
+    "sqrt",
+    "to_f64",
+];
+
+/// Whether working the value out can do something that others see, as far as its form says.
+fn acts(value: &Node) -> bool {
+    let does = match value.kind {
+        Kind::Call => {
+            let name = value.val.strip_prefix('.').unwrap_or(&value.val);
+            // `Some(x)` only puts a value into another.
+            let is_made =
+                name.starts_with(|c: char| c.is_ascii_uppercase()) && !name.contains("::");
+            !is_made && !LOOKS.contains(&name)
+        }
+        Kind::Assign | Kind::AssignIndex | Kind::AssignTuple | Kind::Return | Kind::Try => true,
+        _ => false,
+    };
+    does || value.kids.iter().any(acts)
+}
+
+/// Whether it does not matter when, and how often, the value is looked at: a literal, or a place
+/// that Rust lets nobody change before the text is written.
+pub(crate) fn is_still(value: &Node) -> bool {
+    match value.kind {
+        Kind::Var | Kind::Int | Kind::Float | Kind::Str | Kind::Bool | Kind::Char => true,
+        Kind::Field | Kind::Index | Kind::Ref | Kind::Range => value.kids.iter().all(is_still),
+        Kind::Unary => value.val == "*" && value.kids.iter().all(is_still),
+        _ => false,
+    }
+}
+
+/// The last of these values that has to be worked out before the text is put together, because
+/// the text needs it before one that stands in front of it, or more than once.
+pub(crate) fn last_moved(values: &[Node], uses: &[(usize, bool)]) -> Option<usize> {
+    let place = |i: usize| uses.iter().position(|(at, _)| *at == i);
+    let is_moved = |i: usize| {
+        if is_still(&values[i]) {
+            return false;
+        }
+        let Some(own) = place(i) else {
+            return false;
+        };
+        let is_later = |j: usize| place(j).is_some_and(|p| p > own);
+        let is_seen = |j: usize| !is_still(&values[j]) && (acts(&values[i]) || acts(&values[j]));
+        uses[own + 1..].iter().any(|(at, _)| *at == i) || (0..i).any(|j| is_later(j) && is_seen(j))
+    };
+    (0..values.len()).rev().find(|i| is_moved(*i))
+}
 pub fn parse(template: &str) -> Result<Vec<Piece>, String> {
     split(template)?
         .into_iter()
@@ -658,17 +738,10 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
     }
     let args_after = &args[at + 1..];
     // Values that act are worked out in the order they are written in, so they stay in it.
-    let used = raw.iter().filter_map(|r| match r {
-        Raw::Hole(name, how) if is_numbered(name, how) => name.parse::<usize>().ok(),
-        _ => None,
-    });
-    let used: Vec<usize> = used
-        .filter(|i| args_after.get(*i).is_some_and(acts))
-        .collect();
-    if used.windows(2).any(|w| w[0] > w[1]) {
+    let is_moved = last_moved(args_after, &uses(&template.val)).is_some();
+    if is_moved && numbered(&template.val).is_some() {
         return;
-    }
-    // `{0}` is the first value.
+    } // `{0}` is the first value.
     let mut by_number = vec![0; args_after.len()];
     let mut named = |name: &str| -> Option<Node> {
         let Ok(number) = name.parse::<usize>() else {
@@ -761,16 +834,12 @@ pub(crate) fn meant(text: &str, is_known: impl Fn(&str) -> bool) -> Option<(Stri
     (!values.is_empty() && template != "{}").then_some((template, values))
 }
 
-/// The template with the names between its braces that `is_named` knows written with the
-/// prefix no name of a program has.
-pub(crate) fn with_reserved(template: &str, is_named: impl Fn(&str) -> bool) -> String {
+/// The template with the numbers of the values that have a name instead of these names.
+pub(crate) fn with_numbers(template: &str, number: impl Fn(&str) -> Option<usize>) -> String {
     let Ok(raw) = split(template) else {
         return template.to_string();
     };
-    let own = |name: &str| match is_named(name) {
-        true => format!("{RESERVED_PREFIX}{name}"),
-        false => name.to_string(),
-    };
+    let own = |name: &str| number(name).map_or(name.to_string(), |at| at.to_string());
     let mut out = String::new();
     for r in raw {
         match r {
@@ -799,7 +868,6 @@ pub(crate) fn with_reserved(template: &str, is_named: impl Fn(&str) -> bool) -> 
     }
     out
 }
-
 /// The template that stands for `text` itself.
 pub(crate) fn escape(text: &str) -> String {
     text.replace('{', "{{").replace('}', "}}")

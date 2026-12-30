@@ -3,17 +3,7 @@
 
 // Whether the bytes of a string stand for characters.
 fn __is_text(text: &string) -> bool {
-    let start = __word(text) + 8;
-    let n = len(text);
-    let mut i = 0;
-    while i < n {
-        let c = __decode(start + i, n - i);
-        if c & 0xFFFFFFFF == __NONE {
-            return false;
-        }
-        i += c >> 32;
-    }
-    true
+    __valid_up_to(text) == len(text)
 }
 
 fn __text_of(bytes: &[u8]) -> string {
@@ -30,15 +20,75 @@ fn __add_to(to: &mut string, from: i64, count: i64) {
     __poke(__at(to), __add_bytes(__word(to), from, count));
 }
 
-fn from_utf8(bytes: &[u8]) -> result<string, string> {
-    let text = __text_of(bytes);
-    if !__is_text(&text) {
-        return err("invalid utf-8 sequence");
+// How many of the `n` bytes at an address, where no character starts, are the beginning of one
+// that goes wrong after them: at least 1, and 0 if the text ends inside of a character.
+fn __wrong_bytes(at: i64, n: i64) -> i64 {
+    let first = __peek8(at);
+    if first < 0xC2 || first > 0xF4 {
+        return 1;
     }
-    ok(text)
+    let size = if first >= 0xF0 { 4 } else if first >= 0xE0 { 3 } else { 2 };
+    // The second byte says whether it is written too long, half of a pair or past the last one.
+    let least = if first == 0xE0 { 0xA0 } else if first == 0xF0 { 0x90 } else { 0x80 };
+    let most = if first == 0xED { 0x9F } else if first == 0xF4 { 0x8F } else { 0xBF };
+    for i in 1..size {
+        if i >= n {
+            return 0;
+        }
+        let byte = __peek8(at + i);
+        let fits = if i == 1 { byte >= least && byte <= most } else { byte & 0xC0 == 0x80 };
+        if !fits {
+            return i;
+        }
+    }
+    size
 }
 
-// Every byte that is part of no character becomes the character that stands for that.
+// Where the first character that is none starts, or the length of the text.
+fn __valid_up_to(text: &string) -> i64 {
+    let start = __word(text) + 8;
+    let n = len(text);
+    let mut i = 0;
+    while i < n {
+        let c = __decode(start + i, n - i);
+        if c & 0xFFFFFFFF == __NONE {
+            return i;
+        }
+        i += c >> 32;
+    }
+    n
+}
+
+// Why the bytes that stand in `text` are no text, if they are none.
+fn __utf8_error(text: &string) -> option<Utf8Error> {
+    let n = len(text);
+    let at = __valid_up_to(text);
+    if at == n {
+        return none;
+    }
+    let count = __wrong_bytes(__word(text) + 8 + at, n - at);
+    let error_len: option<u8> = if count == 0 { none } else { some(to_u8(count)) };
+    some(Utf8Error { valid_up_to: at, error_len })
+}
+
+fn from_utf8(bytes: &[u8]) -> result<string, FromUtf8Error> {
+    let text = __text_of(bytes);
+    match __utf8_error(&text) {
+        some(error) => err(FromUtf8Error { bytes: clone(bytes), error }),
+        none => ok(text),
+    }
+}
+
+// `std::str::from_utf8`, whose error does not have the bytes.
+fn of_utf8(bytes: &[u8]) -> result<string, Utf8Error> {
+    let text = __text_of(bytes);
+    match __utf8_error(&text) {
+        some(error) => err(error),
+        none => ok(text),
+    }
+}
+
+// The beginning of a character that goes wrong becomes the character that stands for that.
 fn from_utf8_lossy(bytes: &[u8]) -> string {
     let text = __text_of(bytes);
     if __is_text(&text) {
@@ -52,7 +102,8 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
         let c = __decode(start + i, n - i);
         if c & 0xFFFFFFFF == __NONE {
             out.push(to_char(0xFFFD));
-            i += 1;
+            let count = __wrong_bytes(start + i, n - i);
+            i += if count == 0 { n - i } else { count };
         } else {
             __add_to(&mut out, start + i, c >> 32);
             i += c >> 32;
@@ -60,7 +111,6 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
     }
     out
 }
-
 fn write_string(to: &mut string, text: &string) -> result<unit, string> {
     to += text;
     ok()

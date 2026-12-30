@@ -233,7 +233,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         // What went wrong is told by a text here.
         ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
-        ("io::Error" | "serde_json::Error", []) => Ty::String,
+        ("io::Error" | "serde_json::Error" | "fmt::Error", []) => Ty::String,
         (
             name @ ("num::ParseIntError"
             | "num::ParseFloatError"
@@ -345,6 +345,12 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
+        // What went wrong is a text here.
+        "fmt::Error" => Some(Node::new(
+            Kind::Str,
+            "an error occurred when formatting an argument",
+            vec![],
+        )),
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
@@ -427,7 +433,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     let Some((owner, last)) = name.rsplit_once("::") else {
         // `std::str::from_utf8`, whose module is left out by now.
         if name == "from_utf8" {
-            return Ok(call("string::from_utf8", args));
+            return Ok(call("string::of_utf8", args));
         }
         let renamed = variant(name);
         return match renamed == name {

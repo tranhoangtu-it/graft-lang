@@ -506,21 +506,7 @@ fn __as_bytes(text: &string) -> vec<u8> {
 
 // The text bytes stand for, with U+FFFD for what is no UTF-8.
 fn from_utf8_lossy(bytes: &[u8]) -> string {
-    let mut raw = "";
-    for b in bytes {
-        raw.push(to_i64(b));
-    }
-    let start = __word(raw) + 8;
-    let n = len(raw);
-    let mut out = "";
-    let mut i = 0;
-    while i < n {
-        let c = __decode(start + i, n - i);
-        let code = c & 0xFFFFFFFF;
-        out.push_char(if code == __NONE { 0xFFFD } else { code });
-        i += c >> 32;
-    }
-    out
+    string::from_utf8_lossy(bytes)
 }
 
 // ---- the environment of this program ------------------------------------------
