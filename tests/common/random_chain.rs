@@ -757,7 +757,7 @@ impl Gen {
         }
         let owns = chain.item == Item::Number(false);
         let kind = match self.rng.below(100) {
-            41..=51 if !self.ends_are_right && seems_endless(&chain.text) => 0,
+            41..=51 if !self.ends_are_right && seems_endless(&chain) => 0,
             80..=85 | 96..=97 if !self.ends_are_right && !chain.in_sight => 0,
             kind => kind,
         };
@@ -931,6 +931,9 @@ impl Gen {
             plain: false,
             copies: false,
             in_sight: false,
+            // `impl Iterator` says nothing else.
+            back: false,
+            sized: false,
             ..chain
         }
     }
@@ -1017,16 +1020,7 @@ impl Gen {
 }
 
 /// Whether the parser takes a chain for one without an end, or cannot tell.
-fn seems_endless(text: &str) -> bool {
-    let signs = [
-        "..)",
-        "successors",
-        ".scan(",
-        ".inspect(",
-        ".cycle()",
-        "by_ref",
-        "made",
-        "it",
-    ];
-    signs.iter().any(|sign| text.contains(sign))
+fn seems_endless(chain: &Chain) -> bool {
+    let signs = ["..)", "successors", ".scan(", ".inspect(", ".cycle()"];
+    !chain.in_sight || signs.iter().any(|sign| chain.text.contains(sign))
 }

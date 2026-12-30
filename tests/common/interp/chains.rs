@@ -38,11 +38,15 @@ impl Source {
         Source::new(match v {
             Val::Chain(chain) => return Source(chain),
             Val::Range(from, step, count) => Chain::Numbers(from, step, Some(count)),
-            Val::Variant(name, _, holds) => match &*name {
-                "some" | "ok" => Chain::Items(holds.to_vec().into()),
-                _ => Chain::Items(VecDeque::new()),
-            },
-            other => Chain::Items(other.listed().into()),
+            Val::Variant(name, _, holds) => {
+                let held = match &*name {
+                    "some" | "ok" => holds.to_vec(),
+                    _ => Vec::new(),
+                };
+                Chain::Through(Source::new(Chain::Items(held.into())))
+            }
+            list @ Val::List(_) => Chain::Items(list.listed().into()),
+            other => Chain::Through(Source::new(Chain::Items(other.listed().into()))),
         })
     }
 
@@ -55,7 +59,10 @@ impl Source {
 /// rules are those of the structs in `std::iter`.
 #[derive(Clone, Debug)]
 pub enum Chain {
+    /// The elements of a list, which Rust can also reach by their positions.
     Items(VecDeque<Val>),
+    /// What gives the values of another chain one by one: what `by_ref` gives, or a set.
+    Through(Source),
     /// The next number, the step to the one after it, and how many there are if there is an end.
     Numbers(i64, i64, Option<i64>),
     Repeat(Val),
@@ -78,7 +85,9 @@ pub enum Chain {
     MapWhile(Source, Val),
     Scan(Source, Val, Val),
     Enumerate(Source, usize),
-    Zip(Source, Source),
+    /// The last part says that it goes by position: it looks how many pairs there are before it
+    /// asks for one.
+    Zip(Source, Source, bool),
     /// A side that has ended is not asked again.
     Both(Option<Source>, Option<Source>),
     Rev(Source),
@@ -171,6 +180,8 @@ fn is_end_of_chain(name: &str) -> bool {
             | "peek"
             | "front"
             | "next_if"
+            | "sum"
+            | "product"
     ) || name.strip_prefix("pop_").is_some_and(is_end_or_nth)
 }
 
@@ -225,7 +236,14 @@ impl<'a> Machine<'a> {
     /// The value itself, or a list of all values of a chain.
     pub(super) fn collected(&mut self, v: Val) -> R<Val> {
         match v {
-            Val::Chain(chain) => Ok(Val::list(self.all_of(&Source(chain))?)),
+            Val::Chain(chain) => {
+                let from = Source(chain);
+                // `Vec` asks with `next` where it cannot know how many there will be.
+                if self.trusted_len(&from).is_some() {
+                    self.folded(&from);
+                }
+                Ok(Val::list(self.all_of(&from)?))
+            }
             other => Ok(other),
         }
     }
@@ -247,6 +265,7 @@ impl<'a> Machine<'a> {
         let mut chain = from.0.borrow_mut();
         Ok(match &mut *chain {
             Chain::Items(v) => v.pop_front(),
+            Chain::Through(of) => self.next(of)?,
             Chain::Numbers(_, _, Some(0)) => None,
             Chain::Numbers(at, step, left) => {
                 let x = *at;
@@ -339,7 +358,8 @@ impl<'a> Machine<'a> {
                 *count += 1;
                 Val::tuple(vec![number(*count - 1), x])
             }),
-            Chain::Zip(a, b) => {
+            Chain::Zip(a, b, true) if self.size(a).min(self.size(b)) == 0 => None,
+            Chain::Zip(a, b, _) => {
                 let Some(x) = self.next(a)? else {
                     return Ok(None);
                 };
@@ -373,6 +393,7 @@ impl<'a> Machine<'a> {
         let mut chain = from.0.borrow_mut();
         Ok(match &mut *chain {
             Chain::Items(v) => v.pop_back(),
+            Chain::Through(of) => self.next_back(of)?,
             Chain::Numbers(_, _, Some(0)) => None,
             Chain::Numbers(at, step, Some(left)) => {
                 *left -= 1;
@@ -425,7 +446,8 @@ impl<'a> Machine<'a> {
                 let at = *count + self.size(of);
                 x.map(|x| Val::tuple(vec![number(at), x]))
             }
-            Chain::Zip(a, b) => {
+            Chain::Zip(a, b, true) if self.size(a).min(self.size(b)) == 0 => None,
+            Chain::Zip(a, b, _) => {
                 // What the longer side has more goes first.
                 let (long, short) = (self.size(a), self.size(b));
                 for _ in short..long {
@@ -527,6 +549,7 @@ impl<'a> Machine<'a> {
                 }
                 return self.nth(of, (count + 1) * *step - 1);
             }
+            Chain::Rev(of) => return self.nth_back(of, count),
             _ => {}
         }
         for _ in 0..count {
@@ -538,6 +561,26 @@ impl<'a> Machine<'a> {
     }
 
     fn nth_back(&mut self, from: &Source, count: usize) -> R<Option<Val>> {
+        // These reach through as well. A `take` or `skip` that has fewer goes to the last value
+        // of its source, also to those it does not give.
+        match &mut *from.0.borrow_mut() {
+            Chain::Rev(of) => return self.nth(of, count),
+            Chain::Take(of, left) if *left > count => {
+                let beyond = self.size(of).saturating_sub(*left);
+                *left -= count + 1;
+                return self.nth_back(of, beyond + count);
+            }
+            Chain::Skip(of, skipped) if self.size(of).saturating_sub(*skipped) > count => {
+                return self.nth_back(of, count);
+            }
+            Chain::Take(of, _) => {
+                if let Some(last) = self.size(of).checked_sub(1) {
+                    self.nth_back(of, last)?;
+                }
+                return Ok(None);
+            }
+            _ => {}
+        }
         for _ in 0..count {
             if self.next_back(from)?.is_none() {
                 return Ok(None);
@@ -546,20 +589,121 @@ impl<'a> Machine<'a> {
         self.next_back(from)
     }
 
+    /// Whether Rust can reach the values by their positions, which `zip` does where both sides
+    /// allow it (`TrustedRandomAccess`). Of a range nothing says here whether it was written
+    /// with `..=`, for which that does not hold.
+    fn is_by_position(&self, from: &Source) -> bool {
+        match &*from.0.borrow() {
+            Chain::Items(_) | Chain::Numbers(_, 1, Some(_)) => true,
+            Chain::Map(of, _) | Chain::Enumerate(of, _) | Chain::Skip(of, _) => {
+                self.is_by_position(of)
+            }
+            Chain::Zip(.., is_by_position) => *is_by_position,
+            _ => false,
+        }
+    }
+
+    /// `a.zip(b)`. Where it goes by position, so does what is in its sides, and a `zip` in there
+    /// has no partners to look for any more.
+    fn zipped(&self, a: Source, b: Source) -> Chain {
+        let is_by_position = self.is_by_position(&a) && self.is_by_position(&b);
+        if is_by_position {
+            self.shorten(&a, 0);
+            self.shorten(&b, 0);
+        }
+        Chain::Zip(a, b, is_by_position)
+    }
+
+    /// Leaves out the last `count` values, for which no function is called.
+    fn shorten(&self, from: &Source, count: usize) {
+        match &mut *from.0.borrow_mut() {
+            Chain::Items(v) => v.truncate(v.len() - count),
+            Chain::Numbers(_, _, Some(left)) => *left -= count as i64,
+            Chain::Map(of, _) | Chain::Enumerate(of, _) => self.shorten(of, count),
+            // Nothing is left of one that skips more than there is.
+            Chain::Skip(of, skipped) if self.size(of) <= *skipped => {}
+            Chain::Skip(of, _) => self.shorten(of, count),
+            Chain::Zip(a, b, _) => {
+                let (first, second) = (self.size(a), self.size(b));
+                let left = first.min(second) - count;
+                self.shorten(a, first - left);
+                self.shorten(b, second - left);
+            }
+            other => panic!("interpreter: {other:?} by position"),
+        }
+    }
+
+    /// How many values are left where Rust relies on it (`TrustedLen`); `usize::MAX` stands for
+    /// no end.
+    fn trusted_len(&self, from: &Source) -> Option<usize> {
+        let of = |from: &Source| self.trusted_len(from);
+        let side = |side: &Option<Source>| side.as_ref().map_or(Some(0), of);
+        Some(match &*from.0.borrow() {
+            Chain::Items(v) => v.len(),
+            Chain::Numbers(_, _, left) => left.map_or(usize::MAX, |n| n as usize),
+            Chain::Repeat(_) | Chain::RepeatWith(_) => usize::MAX,
+            Chain::Through(a) | Chain::Map(a, _) | Chain::Enumerate(a, _) | Chain::Rev(a) => of(a)?,
+            Chain::Take(a, count) => of(a)?.min(*count),
+            Chain::Skip(a, _) | Chain::StepBy(a, ..) if self.is_by_position(a) => {
+                self.known_size(from)?
+            }
+            Chain::Zip(a, b, _) => of(a)?.min(of(b)?),
+            Chain::Both(a, b) => side(a)?.saturating_add(side(b)?),
+            Chain::Peekable(_, Some(None)) => 0,
+            Chain::Peekable(a, seen) => of(a)?.saturating_add(usize::from(seen.is_some())),
+            _ => return None,
+        })
+    }
+
+    /// Prepares a chain for a question that goes to its end by `fold`. There `zip` looks how
+    /// many pairs there are and asks for no value after them, and so does `take` by position.
+    fn folded(&self, from: &Source) {
+        let mut chain = from.0.borrow_mut();
+        let ends_at = match &*chain {
+            Chain::Map(of, _)
+            | Chain::Inspect(of, _)
+            | Chain::Filter(of, _)
+            | Chain::FilterMap(of, _)
+            | Chain::Flat(of, ..)
+            | Chain::Enumerate(of, _)
+            | Chain::SkipWhile(of, ..)
+            | Chain::Peekable(of, _) => return self.folded(of),
+            Chain::Skip(of, count) if self.trusted_len(of).is_some_and(|n| *count <= n) => {
+                return self.folded(of);
+            }
+            Chain::Both(a, b) => {
+                return [a, b]
+                    .into_iter()
+                    .flatten()
+                    .for_each(|side| self.folded(side));
+            }
+            Chain::Take(of, count) if self.is_by_position(of) => self.size(of).min(*count),
+            Chain::Zip(a, b, _) => match (self.trusted_len(a), self.trusted_len(b)) {
+                (Some(a), Some(b)) => a.min(b),
+                _ => return,
+            },
+            _ => return,
+        };
+        let whole = std::mem::replace(&mut *chain, Chain::Items(VecDeque::new()));
+        *chain = Chain::Take(Source::new(whole), ends_at);
+    }
+
     /// How many values are left. Rust knows it for these without asking for one, and for no other.
     fn known_size(&self, from: &Source) -> Option<usize> {
         let of = |from: &Source| self.known_size(from);
         Some(match &*from.0.borrow() {
             Chain::Items(v) => v.len(),
             Chain::Numbers(_, _, left) => (*left)? as usize,
-            Chain::Map(a, _) | Chain::Inspect(a, _) | Chain::Enumerate(a, _) | Chain::Rev(a) => {
-                of(a)?
-            }
+            Chain::Through(a)
+            | Chain::Map(a, _)
+            | Chain::Inspect(a, _)
+            | Chain::Enumerate(a, _)
+            | Chain::Rev(a) => of(a)?,
             Chain::Take(a, count) => of(a)?.min(*count),
             Chain::Skip(a, count) => of(a)?.saturating_sub(*count),
             Chain::StepBy(a, step, true) => of(a)?.div_ceil(*step),
             Chain::StepBy(a, step, false) => of(a)? / *step,
-            Chain::Zip(a, b) => of(a)?.min(of(b)?),
+            Chain::Zip(a, b, _) => of(a)?.min(of(b)?),
             Chain::Peekable(_, Some(None)) => 0,
             Chain::Peekable(a, seen) => of(a)? + usize::from(seen.is_some()),
             _ => return None,
@@ -655,10 +799,10 @@ impl<'a> Machine<'a> {
             "map_while" => Chain::MapWhile(of, f()),
             "scan" => Chain::Scan(of, f(), rest[1].clone()),
             "enumerate" => Chain::Enumerate(of, 0),
-            "zip" => Chain::Zip(of, Source::of(rest[0].clone())),
+            "zip" => self.zipped(of, Source::of(rest[0].clone())),
             "zip_from" => {
                 let numbers = Chain::Numbers(rest[0].int(), 1, None);
-                Chain::Zip(of, Source::new(numbers))
+                self.zipped(of, Source::new(numbers))
             }
             "chain" => Chain::Both(Some(of), Some(Source::of(rest[0].clone()))),
             "rev" => Chain::Rev(of),
@@ -677,7 +821,17 @@ impl<'a> Machine<'a> {
                 None => self.trap(&format!("an empty list has no `{name}`"), n),
             };
         }
+        if matches!(
+            name,
+            "for_each" | "fold" | "count" | "partition" | "unzip" | "sum" | "product"
+        ) {
+            self.folded(from);
+        }
         Ok(match name {
+            "sum" | "product" => {
+                let all = self.all_of(from)?;
+                super::lists::total(name, &all, n)
+            }
             "any" | "all" | "find" | "position" => {
                 let mut found = None;
                 let mut at = 0;
@@ -731,6 +885,7 @@ impl<'a> Machine<'a> {
             }
             "reduce" => {
                 let mut out = self.next(from)?;
+                self.folded(from);
                 while let Some(so_far) = out.take() {
                     match self.next(from)? {
                         Some(x) => out = Some(self.ask(&rest[0], vec![so_far, x])?),
@@ -831,6 +986,9 @@ impl<'a> Machine<'a> {
                     }
                 }
             };
+            if best.is_none() {
+                self.folded(from);
+            }
             if better {
                 best = Some((key, x));
             }
@@ -843,7 +1001,10 @@ impl<'a> Machine<'a> {
         Ok(match name {
             "next" | "first" | "pop_front" => Val::option(self.next(from)?),
             "next_back" | "pop_back" => Val::option(self.next_back(from)?),
-            "last" => Val::option(self.all_of(from)?.pop()),
+            "last" => {
+                self.folded(from);
+                Val::option(self.all_of(from)?.pop())
+            }
             "get" | "nth" | "pop_nth" => {
                 let x = match usize::try_from(rest[0].int()) {
                     Ok(at) => self.nth(from, at)?,
@@ -854,10 +1015,13 @@ impl<'a> Machine<'a> {
             // `count` goes by this name too, and it asks for every value.
             "len" => match self.known_size(from).filter(|_| n.val != ".count") {
                 Some(size) => number(size),
-                None => number(self.all_of(from)?.len()),
+                None => {
+                    self.folded(from);
+                    number(self.all_of(from)?.len())
+                }
             },
             "clone" => from.clone().value(),
-            "by_ref" => from.same().value(),
+            "by_ref" => Source::new(Chain::Through(from.same())).value(),
             // A chain in a variable goes on being one; without that both give a deque.
             "to_deque" | "peekable" => match self.keeps_chains {
                 true => Source::new(Chain::Peekable(from.same(), None)).value(),

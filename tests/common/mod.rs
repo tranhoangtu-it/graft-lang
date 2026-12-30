@@ -1,6 +1,7 @@
 //! Shared helpers: build a program from source text, optionally run the exe.
 #![allow(dead_code)]
 
+pub mod chain_table;
 pub mod interp;
 pub mod linux;
 pub mod random_chain;
