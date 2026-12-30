@@ -71,7 +71,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "PI" | "math::PI" | "math.pi" | "Math.PI" | "M_PI" => named("f64::PI"),
         "math::E" | "math.e" | "Math.E" => named("f64::E"),
         "f64::MAX_VALUE" => named("f64::MAX"),
-        "i64::MAX_VALUE" | "INT_MAX" | "usize::MAX" | "i32::MAX" | "u64::MAX" => named("i64::MAX"),
+        "i64::MAX_VALUE" | "INT_MAX" | "i32::MAX" | "u64::MAX" => named("i64::MAX"),
+        "usize::MAX" => named("u64::MAX"),
         "i64::MIN_VALUE" | "INT_MIN" | "i32::MIN" => named("i64::MIN"),
         _ => return None,
     })
