@@ -5,6 +5,7 @@
 //! and calls.
 
 use crate::ast::{Kind, Node};
+use crate::inherent::is_of_numbers;
 use crate::lexer::T;
 use crate::types::{Ty, Whole};
 
@@ -158,6 +159,8 @@ fn is_kept(n: &Node, at: usize) -> bool {
         Kind::Assign | Kind::FieldInit | Kind::ArrayRepeat | Kind::Return | Kind::Break => at == 0,
         Kind::Block | Kind::AssignIndex => at + 1 == n.kids.len(),
         Kind::ArrayLit => true,
+        // `(*x).sin()` is not the `sin` of a trait, see `star_counts`.
+        Kind::Call if at == 0 && n.val.strip_prefix('.').is_some_and(is_of_numbers) => true,
         // With an own `some` in the program that of the library is `option::some`.
         Kind::Call => {
             let last = n.val.rsplit("::").next().unwrap_or(&n.val);
@@ -402,14 +405,7 @@ impl Parser {
             ("arc", "from", 1) => habits::call("arc::new", args),
             ("atomic", "new", 1) => {
                 let kind = atomic_kind(owner).unwrap_or(Ty::I64);
-                let convert = |x: Node| match kind {
-                    Ty::Int(kind) => {
-                        let span = x.span;
-                        habits::call(&format!("to_{}", kind.name()), vec![x]).at(span)
-                    }
-                    _ => x,
-                };
-                habits::call("atomic::new", args.into_iter().map(convert).collect())
+                habits::call(&format!("atomic::new::<{}>", kind.name()), args)
             }
             _ => habits::call(&format!("{own}::{last}"), args),
         })
@@ -441,6 +437,12 @@ impl Parser {
         self.bump()?;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
+        // `*map.entry(key).or_default()`, whose entry is there from then on.
+        let changes = |t: &T| *t == T::Assign || super::stmts::compound(t).is_some();
+        if self.entry_until == self.last_end && !changes(self.peek()) {
+            let made = super::habits::made_entry(operand);
+            return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
+        }
         // What a function lends is another name for a place; this is what is there.
         if self.gives_place(&operand) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));

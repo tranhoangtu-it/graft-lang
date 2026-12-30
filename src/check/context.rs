@@ -402,6 +402,10 @@ pub(super) struct Cx<'a> {
     pub(super) outside: usize,
     /// Something with an effect was called since the start of the lambda.
     pub(super) acts: bool,
+    /// Something changed since then that nobody sees from the type of what was called.
+    pub(super) unseen: bool,
+    /// The same anywhere in the function.
+    pub(super) has_unseen: bool,
     /// The name of the loop that comes next.
     pub(super) label: &'a str,
     /// The function that comes next is handed to one that does not keep it.
@@ -435,20 +439,19 @@ pub(super) struct Cx<'a> {
     /// go with them, as long as the first is not known. The third says by which function a
     /// type of the program does that.
     pub(super) readings: Vec<(Ty, Ty, &'static str)>,
-    /// Whether the function makes a value of something by a call that leaves it to the place of
-    /// the value which type that is. Only then are its whole numbers without a kind.
-    pub(super) reads: bool,
-    /// The types of all that was made in such a way.
+    /// Whether whole numbers as they are written have no kind of their own here, see
+    /// `unkinded.rs`.
+    pub(super) has_kinds: bool,
+    /// A whole number of one kind went where the program wrote another one.
+    pub(super) mixes: bool,
+    /// The types of what was made by a call that leaves it to the place of the value which type
+    /// that is.
     pub(super) read: Vec<Ty>,
     /// The same for what functions of the program gave, with their names: whether it was read is
     /// looked at only if nothing says what it is.
     pub(super) made: Vec<(Ty, String)>,
-    /// The numbers without a kind, and those of them that were used as a position or a count.
-    pub(super) unkinded: Vec<u32>,
-    pub(super) positions: Vec<u32>,
-    /// Those of them that are the ends of a range as a value, which has no room for a number of
-    /// 128 bits.
-    pub(super) in_ranges: Vec<u32>,
+    /// The numbers without a kind, in the order in which they were met.
+    pub(super) unkinded: Vec<super::unkinded::Unkinded>,
     /// Errors that leave the function by a `?` and whose types are not known yet.
     pub(super) leaving: Vec<Leaving<'a>>,
     /// The places that values which are places themselves were made of, in the order in
@@ -555,17 +558,18 @@ impl<'a> Cx<'a> {
             doubts: Vec::new(),
             demands: Vec::new(),
             readings: Vec::new(),
-            reads: false,
+            has_kinds: false,
+            mixes: false,
             read: Vec::new(),
             made: Vec::new(),
             unkinded: Vec::new(),
-            positions: Vec::new(),
-            in_ranges: Vec::new(),
             leaving: Vec::new(),
             lent: Vec::new(),
             lent_to_call: Vec::new(),
             chains: HashMap::new(),
             has_acting: false,
+            unseen: false,
+            has_unseen: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,

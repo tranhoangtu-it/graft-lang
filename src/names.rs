@@ -77,8 +77,49 @@ pub(crate) fn kept<'t>(binds: impl Iterator<Item = &'t str>) -> String {
 /// What a loop gives the position or the key to, if anything, and the element.
 pub(crate) fn of_loop(text: &str) -> (Option<&str>, &str) {
     match split(text).as_slice() {
-        [first, second] => (Some(first), second),
+        [first, second] | [first, second, ""] => (Some(first), second),
         _ => (None, text),
+    }
+}
+
+/// Whether the loop was written with `.enumerate()`, which counts the entries of a map as well:
+/// `i, entry,`. Of a list `i, x` says the same, and of a map `key, value` are two parts of one.
+pub(crate) fn is_counted(text: &str) -> bool {
+    text.ends_with(',')
+}
+
+/// What a loop over the entries of a map gives names to.
+pub(crate) struct OfEntry<'t> {
+    /// How many entries came before.
+    pub(crate) position: Option<&'t str>,
+    pub(crate) key: Option<&'t str>,
+    /// The value, or without a `key` both of them as a pair.
+    pub(crate) value: &'t str,
+}
+
+pub(crate) fn of_entry(text: &str) -> OfEntry<'_> {
+    let (first, value) = of_loop(text);
+    let (position, key_name) = match is_counted(text) {
+        true => (first, None),
+        false => (None, first),
+    };
+    match parts(value).as_deref().filter(|_| !is_list(value)) {
+        Some([key, value]) if key_name.is_none() => OfEntry {
+            position,
+            key: Some(*key),
+            value,
+        },
+        // Nobody asks for the value.
+        None if key_name.is_none() && value == "_" => OfEntry {
+            position,
+            key: Some("_"),
+            value,
+        },
+        _ => OfEntry {
+            position,
+            key: key_name,
+            value,
+        },
     }
 }
 
@@ -116,6 +157,28 @@ mod tests {
         assert_eq!(of_loop("i, (a, b)"), (Some("i"), "(a, b)"));
         assert_eq!(of_loop("(a, b), v"), (Some("(a, b)"), "v"));
         assert_eq!(of_loop("(a, b)"), (None, "(a, b)"));
+        assert_eq!(of_loop("i, (a, b),"), (Some("i"), "(a, b)"));
         assert_eq!(with_mut("(a, (b, c))", "c"), "(a, (b, mut c))");
+    }
+
+    #[test]
+    fn an_entry_is_a_key_and_a_value_or_both_in_one() {
+        let of = |text| {
+            let OfEntry {
+                position,
+                key,
+                value,
+            } = of_entry(text);
+            (position, key, value)
+        };
+        assert_eq!(of("k, v"), (None, Some("k"), "v"));
+        assert_eq!(of("(k, v)"), (None, Some("k"), "v"));
+        assert_eq!(of("(a, b), v"), (None, Some("(a, b)"), "v"));
+        assert_eq!(of("k, (a, b)"), (None, Some("k"), "(a, b)"));
+        assert_eq!(of("entry"), (None, None, "entry"));
+        assert_eq!(of("i, (k, v),"), (Some("i"), Some("k"), "v"));
+        assert_eq!(of("i, (k, (a, b)),"), (Some("i"), Some("k"), "(a, b)"));
+        assert_eq!(of("i, entry,"), (Some("i"), None, "entry"));
+        assert_eq!(of("i, _,"), (Some("i"), Some("_"), "_"));
     }
 }

@@ -181,12 +181,21 @@ impl Parser {
         })?;
         if name == "dbg" {
             return match looked_into(args) {
-                Some(n) => Ok((n, end)),
+                Some(n) => self.without_iterators(n).map(|n| (n, end)),
                 None => self.err("E0002", "`dbg!` takes a value to write".to_string()),
             };
         }
         if named.is_empty() {
-            return Ok((called_macro(name, args, &elements), end));
+            let mut before = self.worked_out_before(name, &mut args);
+            let made = called_macro(name, args, &elements);
+            let made = self.without_iterators(made)?;
+            if before.is_empty() {
+                return Ok((made, end));
+            }
+            before.push(made);
+            let span = before[0].span;
+            let body = Node::new(Kind::Block, "", before).at(span);
+            return Ok((self.block_as_value(body), end));
         }
         // Names that no program can have, so that no variable is taken for one of them.
         if let Some((at, text)) = template {
@@ -201,7 +210,36 @@ impl Parser {
         let unused = unused.map(|a| format!("the text has no `{{{}}}`", a.name));
         match done.err().or(unused) {
             Some(why) => self.err("E0002", why),
-            None => Ok((made, end)),
+            None => self.without_iterators(made).map(|n| (n, end)),
+        }
+    }
+
+    /// `let mut r = 1..9; r.next(); println!("{:?}", r);` writes `2..9`, and an iterator over a
+    /// list `Iter([..])`. What is still to come is a list here, which would be written as one.
+    fn without_iterators(&self, made: Node) -> R<Node> {
+        fn shown<'n>(n: &'n Node, is_it: &dyn Fn(&str) -> bool) -> Option<&'n str> {
+            match n.kind {
+                Kind::Var => Some(n.val.as_str()).filter(|name| is_it(name)),
+                Kind::Ref => shown(&n.kids[0], is_it),
+                Kind::Call if matches!(&*n.val, "format" | "dbg") => {
+                    n.kids.iter().find_map(|k| shown(k, is_it))
+                }
+                _ => None,
+            }
+        }
+        if self.handed_out.is_empty() {
+            return Ok(made);
+        }
+        let is_it = |name: &str| {
+            let mut known = self.handed_out.iter();
+            known.any(|(n, until)| n == name && self.pos < *until)
+        };
+        match made.kids.iter().find_map(|k| shown(k, &is_it)) {
+            Some(name) => self.err(
+                "E0002",
+                format!("`{name}` gives its values one by one; what is still to come is written as a list: `{name}.clone().collect::<Vec<_>>()`"),
+            ),
+            None => Ok(made),
         }
     }
 }

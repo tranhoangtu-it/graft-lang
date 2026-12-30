@@ -33,9 +33,9 @@ fn main() -> std::io::Result<()> {
     std::env::set_var("GRAFT_THREADS", "yes");
     println!("{:?}", thread::spawn(|| std::env::var("GRAFT_THREADS")).join().unwrap());
     let start = Instant::now();
-    let sleepers: Vec<_> = (0..20).map(|_| thread::spawn(|| thread::sleep(Duration::from_millis(50)))).collect();
+    let sleepers: Vec<_> = (0..20).map(|_| thread::spawn(|| thread::sleep(Duration::from_millis(200)))).collect();
     for s in sleepers { s.join().unwrap(); }
-    println!("{}", start.elapsed() >= Duration::from_millis(50) && start.elapsed() < Duration::from_millis(900));
+    println!("{}", start.elapsed() >= Duration::from_millis(200) && start.elapsed() < Duration::from_millis(3000));
     let settings = Arc::new(RwLock::new((Duration::from_millis(5), start)));
     let (tx, rx) = mpsc::sync_channel::<Duration>(1);
     let s = settings.clone();

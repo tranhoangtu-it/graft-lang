@@ -14,7 +14,9 @@ mod inner;
 mod items;
 mod late;
 mod lengths;
+mod looked_at_last;
 mod macros;
+mod maps;
 mod modules;
 mod numbered;
 mod operators;
@@ -22,6 +24,7 @@ mod own_names;
 mod patterns;
 mod said;
 mod scopes;
+mod self_calls;
 mod settle;
 mod sockets;
 mod statics;
@@ -35,11 +38,12 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
+use crate::inherent::is_of_numbers;
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use changes::is_for_part;
-pub(crate) use elements::ONLY_THERE;
+pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
@@ -82,6 +86,10 @@ pub struct Beside {
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
     pub ends: bool,
+    /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
+    pub assigns: bool,
+    /// There is a map somewhere, so that a loop can be one over its entries.
+    pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
     pub elements: Vec<String>,
     /// Functions called `lines` or like it, which then don't read the input.
@@ -90,8 +98,11 @@ pub struct Beside {
     pub types: Vec<String>,
     /// The traits, which can have the name of one of Rust's too.
     pub traits: Vec<String>,
-    /// Functions of the program such as `as_str`, which say nothing for other values.
+    /// Functions of the program such as `as_str`, which say nothing for other values, and those
+    /// that bear the name of one of Rust's numbers, such as `try_from`.
     pub says: Vec<String>,
+    /// Functions that a trait asks for and that a number has by itself, such as `sin`.
+    pub of_numbers: Vec<String>,
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
@@ -102,9 +113,31 @@ pub struct Beside {
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
-const LIKE_RUST: [&str; 6] = ["Iter", "IntoIter", "Chars", "Lines", "Peekable", "Error"];
+const LIKE_RUST: [&str; 8] = [
+    "Iter",
+    "IntoIter",
+    "Chars",
+    "Lines",
+    "Peekable",
+    "Error",
+    "Range",
+    "RangeInclusive",
+];
 
 impl Beside {
+    /// What the files of a project say to each other.
+    pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
+        Beside {
+            ends: texts.clone().any(|text| text.contains("Drop for ")),
+            assigns: texts.clone().any(|text| text.contains("_assign(")),
+            maps: texts
+                .clone()
+                .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
+                && texts.clone().any(maps::may_say_map),
+            ..Beside::default()
+        }
+    }
+
     /// What the items of a project say.
     pub(crate) fn of(items: &[Node]) -> Beside {
         let mut beside = Beside::default();
@@ -115,6 +148,7 @@ impl Beside {
     pub(crate) fn add(&mut self, item: &Node) {
         let own = crate::defs::last_part(&item.val);
         self.stars = self.stars || handles::has_star(item);
+        self.maps = self.maps || maps::has_map(item);
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
@@ -124,12 +158,24 @@ impl Beside {
 
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";
+                self.assigns |= own.ends_with("_assign");
                 self.has_function(own);
                 self.says(own);
             }
             Kind::Struct | Kind::Enum => self.declares(own),
-            Kind::Trait => self.declares_trait(own),
+            Kind::Trait => {
+                self.declares_trait(own);
+                let functions = item.kids.iter().filter(|k| k.kind == Kind::Fn);
+                functions.for_each(|f| self.asks_for(&f.val));
+            }
             _ => {}
+        }
+    }
+
+    fn asks_for(&mut self, function: &str) {
+        if is_of_numbers(function) && !self.of_numbers.iter().any(|f| f == function) {
+            self.of_numbers.push(function.to_string());
+            self.of_numbers.sort();
         }
     }
 
@@ -143,7 +189,8 @@ impl Beside {
     }
 
     fn says(&mut self, own: &str) {
-        if habits::is_own_too(own) && !self.says.iter().any(|s| s == own) {
+        let is_known = habits::is_own_too(own) || said::belongs_to_numbers(own);
+        if is_known && !self.says.iter().any(|s| s == own) {
             self.says.push(own.to_string());
             self.says.sort();
         }
@@ -200,19 +247,14 @@ pub(crate) fn parse_all(
     parse_with(src, file, module, Beside::default())
 }
 
-/// The same for one of several files. `ends` is whether a type in any of them has a function
-/// `drop`.
+/// The same for one of several files. `beside` is what the others say.
 pub(crate) fn parse_one_of(
     src: &str,
     file: u32,
     module: &str,
-    ends: bool,
+    beside: &Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    let beside = Beside {
-        ends,
-        ..Beside::default()
-    };
-    parse_with(src, file, module, beside)
+    parse_with(src, file, module, beside.clone())
 }
 
 fn parse_with(
@@ -406,6 +448,8 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
+    entry_until: u32,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -426,12 +470,17 @@ struct Parser {
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
+    /// The variables of the current function that stand for a text whose bytes they were made of,
+    /// see `is_only_indexed`.
+    seen_as_bytes: Vec<String>,
     /// The variables in scope that are references, and those that hide one.
     known: Vec<scopes::Known>,
     /// The parameters of the function whose head was read last that are `mut x: &T`.
     retargeted: Vec<targets::Own>,
     /// The functions of the file that return a `&mut`.
     lenders: Vec<String>,
+    /// The functions that were read so far and take `&mut self`.
+    changers: Vec<String>,
     /// The fields of the structs of the file.
     fields: HashMap<String, Vec<String>>,
     /// Variants that stand without the name of their enum, with their whole names.
@@ -469,8 +518,8 @@ struct Parser {
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
-    /// The variables of the function that stand for an iterator: `let it = list.iter();`
-    iterators: Vec<String>,
+    /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
+    handed_out: Vec<(String, usize)>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -533,6 +582,7 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            entry_until: u32::MAX,
             said_str: None,
             gives_to_option: false,
             starts_over: false,
@@ -540,9 +590,11 @@ impl Parser {
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
+            seen_as_bytes: Vec::new(),
             known: Vec::new(),
             retargeted: Vec::new(),
             lenders: Vec::new(),
+            changers: Vec::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
             apart: Vec::new(),
@@ -560,7 +612,7 @@ impl Parser {
             also: Vec::new(),
             lends: false,
             one_by_one: Vec::new(),
-            iterators: Vec::new(),
+            handed_out: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),
@@ -603,6 +655,7 @@ impl Parser {
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
+            changers: mem::take(&mut self.changers),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
             told: mem::take(&mut self.told),

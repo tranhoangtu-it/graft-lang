@@ -3,7 +3,10 @@
 
 pub mod interp;
 pub mod linux;
+pub mod random_chain;
 pub mod random_program;
+pub mod rustc;
+pub mod shrink;
 
 use graft::build;
 use graft::check;
@@ -13,6 +16,7 @@ use graft::optimize;
 use graft::parser;
 use graft::project::{syntax_diag, Project, SourceFile};
 use graft::runner::{self, Input};
+use graft::session::Session;
 
 /// Runs `f` on a stack as large as the CLI's, for tests that recurse deeply.
 pub fn on_big_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -31,6 +35,15 @@ pub fn project_from(src: &str) -> Result<Project, Box<Diagnostic>> {
         files: vec![SourceFile::new("test.gft", src)],
         items: parsed.items,
     })
+}
+
+/// A checked program whose text is Rust, with everything put right that a build reads as it is
+/// meant, and the errors that are left. `Err` when it can't even be read.
+pub fn project_from_rust(src: &str) -> Result<(Project, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let mut session = Session::from_sources(&[("main.gft", src)])?;
+    graft::repair::understand(&mut session);
+    let left = session.diagnostics();
+    Ok((session.into_project(), left))
 }
 
 /// Error codes from the syntax check, or the semantic check when the syntax is fine.
@@ -76,6 +89,10 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
     if !diags.is_empty() {
         return Err(diags);
     }
+    Ok(link(os, &proj, release))
+}
+
+fn link(os: Os, proj: &Project, release: bool) -> Vec<u8> {
     let sigs = check::signatures(&proj.items);
     let code = if release {
         let items = optimize::program(&proj.items, "main");
@@ -83,7 +100,7 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
     } else {
         build::compile(os, &proj.items, &sigs, "main").expect("codegen")
     };
-    Ok(code.link(vec!["test.gft".to_string()]).expect("link"))
+    code.link(vec!["test.gft".to_string()]).expect("link")
 }
 
 /// What a program printed, what it reported as errors, and its exit code.
@@ -159,15 +176,35 @@ fn run_windows_image(_image: Vec<u8>) -> Ran {
 
 #[cfg(windows)]
 fn run_windows_image(exe: Vec<u8>) -> Ran {
+    with_exe(exe, |path| run_exe(path, &Input::default()))
+}
+
+/// Puts an executable into a file for as long as `run` takes.
+#[cfg(windows)]
+fn with_exe<T>(exe: Vec<u8>, run: impl FnOnce(&std::path::Path) -> T) -> T {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("graft-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(format!("t{}.exe", COUNTER.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&path, exe).expect("write exe");
-    let ran = run_exe(&path, &Input::default());
+    let ran = run(&path);
     let _ = std::fs::remove_file(&path);
     ran
+}
+
+/// Builds a program that has been checked and runs it. `None` when it is not done in time.
+#[cfg(windows)]
+pub fn run_project(proj: &Project, release: bool, deadline: std::time::Duration) -> Option<Ran> {
+    let image = link(Os::Windows, proj, release);
+    let r = with_exe(image, |exe| {
+        runner::run(exe, &Input::default(), deadline, OUTPUT_CAP).expect("run exe")
+    });
+    (!r.timed_out).then(|| Ran {
+        out: r.stdout,
+        err: r.stderr,
+        code: r.exit.unwrap_or(-1),
+    })
 }
 
 /// A new folder for the files of one test.

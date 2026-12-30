@@ -8,6 +8,7 @@ use crate::types::{Ty, ERROR, I128, U128};
 
 use super::context::Cx;
 use super::places::Looked;
+use super::rust_kinds::U8;
 use super::Checker;
 
 /// The function that makes an `error` of another one. A place that calls for an `error` takes
@@ -168,6 +169,10 @@ impl<'s> Checker<'s> {
             (Ty::F64, _) if got.is_whole() || got == Ty::F32 => Some("to_f64"),
             (Ty::F32, _) if got.is_whole() => Some("to_f32"),
             (_, Ty::Bool) if to.is_whole() => Some("to_i64"),
+            // Only a `u8` becomes a character, so that is what the number is.
+            (Ty::Char, Ty::I64 | U8 | Ty::Unkinded(_)) if cx.unify(got, U8) => {
+                Some("std::i64::to_char")
+            }
             (U128, _) if got.is_whole() || matches!(got, Ty::Bool | Ty::Char) => Some("to_u128"),
             (I128, _) if got.is_whole() || matches!(got, Ty::Bool | Ty::Char) => Some("to_i128"),
             _ => None,
@@ -176,7 +181,9 @@ impl<'s> Checker<'s> {
             cx.note_target(n, function, &[]);
             return Some(to);
         }
-        if cx.takes(n, to, got) {
+        // `let x: i64 = n.into();` does not say what `n` is, which is an `i32` if nothing does.
+        let is_open = matches!(got, Ty::Unkinded(_)) && to.is_whole();
+        if is_open || cx.takes(n, to, got) {
             self.stays(n, &looked, got, cx);
             return Some(to);
         }

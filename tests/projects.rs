@@ -496,6 +496,27 @@ fn a_project_written_like_one_of_rust_works_as_it_is() {
     assert!(tests.contains("1 passed, 0 failed"), "{tests}");
 }
 
+/// The file with the loop says nothing about a map, so it has to come from the other one.
+#[test]
+fn the_entries_of_a_map_of_another_module_are_counted() {
+    let files = [
+        (
+            "main.gft",
+            "mod stock;\n\nfn main() {\n    for (i, (name, count)) in stock::all().iter().enumerate() {\n        println!(\"{} {} {}\", i, name, count);\n    }\n    let s = stock::Stock::new();\n    for (i, entry) in s.by_size.iter().enumerate() {\n        println!(\"{} {:?} {}\", i, entry, entry.0);\n    }\n    for (i, x) in s.sizes().iter().enumerate() {\n        println!(\"{} {}\", i, x);\n    }\n}\n",
+        ),
+        (
+            "stock.gft",
+            "use std::collections::BTreeMap;\n\npub struct Stock {\n    pub by_size: BTreeMap<u32, (u32, u32)>,\n}\n\nimpl Stock {\n    pub fn new() -> Stock {\n        Stock { by_size: BTreeMap::from([(7, (1, 2)), (9, (3, 4))]) }\n    }\n\n    pub fn sizes(&self) -> Vec<u32> {\n        self.by_size.keys().cloned().collect()\n    }\n}\n\npub fn all() -> BTreeMap<String, u32> {\n    BTreeMap::from([(\"nut\".to_string(), 5), (\"bolt\".to_string(), 3)])\n}\n",
+        ),
+    ];
+    let folder = Folder::new("counted-entries", &files);
+    let said = "0 bolt 3\n1 nut 5\n0 (7, (1, 2)) 7\n1 (9, (3, 4)) 9\n0 7\n1 9\n";
+    for how in [&["run", "."][..], &["run", "--release", "."]] {
+        let out = folder.graft(how);
+        assert_eq!(stdout(&out) + &stderr(&out), said);
+    }
+}
+
 /// The same program under the names it would have in Rust. Its files are only read.
 #[test]
 fn a_project_in_rust_runs_as_it_is_and_is_never_written_to() {

@@ -94,12 +94,14 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
-            // `map.entry(key).or_default();` makes the entry that a map lacks.
-            Kind::Ref if e.val == "&mut" => !e.kids.first().is_some_and(|place| {
-                let base = place.kids.first().and_then(|b| b.ty.get());
-                let is_map = matches!(base.map(Ty::target), Some(Ty::Named("map" | "BTreeMap", _)));
-                place.kind == Kind::Index && is_map
-            }),
+            // `m.entry(key).or_default();` adds the entry.
+            Kind::Ref if e.val == "&mut" && looked.is_writable() => {
+                self.freshen(&e.kids[0]);
+                !matches!(
+                    e.kids[0].target.get(),
+                    Some(Ty::Named(super::places::FRESH, _))
+                )
+            }
             // `dbg!(a, b);`
             Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
                 let given = part.kids.first().unwrap_or(part);
@@ -116,7 +118,9 @@ impl<'s> Checker<'s> {
                 let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
-                    !f.effects.is_empty() || f.params.iter().any(changes)
+                    !f.effects.is_empty()
+                        || f.params.iter().any(changes)
+                        || self.changes_unseen(called, &f.params)
                 });
                 !stops && !acts && !looks && !Self::is_of_chains(called)
             }
@@ -324,6 +328,7 @@ impl<'s> Checker<'s> {
         });
         let mut ty = match (written, want, got) {
             (true, Some(want), Some(got)) => {
+                cx.goes_where_written(want, got);
                 self.child(s, 1, cx, |c, x, cx| {
                     if !c.goes_into(x, want, got, cx) {
                         // `let counts: [u32; 26] = count(text);`: what a function gives is a
@@ -339,6 +344,9 @@ impl<'s> Checker<'s> {
                         c.mismatch(cx, x, want, got, "initial value");
                     }
                 });
+                if !self.sigs.runtime {
+                    self.has_room_in(&s.kids[1], want, cx);
+                }
                 Some(want)
             }
             (true, want, _) => want,
@@ -350,6 +358,7 @@ impl<'s> Checker<'s> {
             if let Some(known) = self.known.get(&at) {
                 let known = known.map(&mut |t| match t {
                     Ty::Infer(_) => Some(cx.fresh()),
+                    Ty::Unkinded(_) => Some(cx.fresh_unkinded()),
                     _ => None,
                 });
                 cx.unify(open, known);
@@ -451,11 +460,13 @@ impl<'s> Checker<'s> {
                 let since = cx.lent.len();
                 let got = c.value(x, Some(ret), cx);
                 if let Some(got) = got {
+                    cx.goes_where_written(ret, got);
                     let fits = c.goes_into(x, ret, got, cx);
                     if !fits && !c.returns_chain(x, ret, cx.resolve(got), cx) {
                         c.mismatch(cx, x, ret, got, "returned value");
                     }
                 }
+                c.has_room_in(x, ret, cx);
                 if super::lending::has_place(ret) {
                     c.outlive_the_call(x, since, cx);
                 }
@@ -708,6 +719,7 @@ impl<'s> Checker<'s> {
         }
         let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let (mut first, mut second) = names::of_loop(&s.val);
+        let mut position = None;
         let mut held = None;
         let mut taker = None;
         let (mut key_ty, mut value_ty) = (Some(LEN), None);
@@ -729,12 +741,11 @@ impl<'s> Checker<'s> {
                 cursor: None,
                 is_part: false,
             });
-            if first.is_none() && elements.is_map {
-                match names::parts(second).as_deref() {
-                    // The entries of a map are pairs.
-                    Some([key, value]) => (first, second) = (Some(*key), *value),
-                    // One name stands for its keys.
-                    _ => value_ty = key_ty,
+            if elements.is_map {
+                let entry = names::of_entry(&s.val);
+                (position, first, second) = (entry.position, entry.key, entry.value);
+                if first.is_none() {
+                    value_ty = self.entry_type(s, elements, cx);
                 }
             }
             if let (Some(k), Some(v)) = (key_ty, value_ty) {
@@ -758,6 +769,9 @@ impl<'s> Checker<'s> {
             decl: None,
             lender,
         };
+        if let Some(position) = position {
+            self.bind(position, Some(LEN), s, source(None), cx);
+        }
         if let Some(first) = first {
             self.bind(first, key_ty, s, source(None), cx);
         }
@@ -782,6 +796,23 @@ impl<'s> Checker<'s> {
             cx.held.pop();
         }
         self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// The type of an entry of a map that has one name: a look at its key and its value, which
+    /// lie apart from each other, so neither can be changed through it.
+    fn entry_type(&mut self, s: &Node, of: &Elements, cx: &mut Cx<'_>) -> Option<Ty> {
+        if matches!(of.value, Ty::Ref(_, true)) {
+            let msg = "the key and the value of an entry that changes have a name each: `for (key, value) in map.iter_mut()`";
+            cx.path.push((Kind::ForEach, 0));
+            self.error(cx, "E0407", &s.kids[0], msg.to_string(), None);
+            cx.path.pop();
+            return None;
+        }
+        let entry = Ty::tuple(&[of.key.target(), of.value.target()])?;
+        Some(match self.sigs.is_owned(entry) {
+            true => Ty::Ref(entry.leak(), false),
+            false => entry,
+        })
     }
 
     /// The same for what gives its values one by one, and for a type of the program that says
@@ -942,7 +973,12 @@ impl<'s> Checker<'s> {
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
                     Ty::Named("option", _) => "; look inside with `match`",
-                    Ty::Named("set", _) => " to change; the values of a set stay as they are",
+                    Ty::Named("set" | "BTreeSet", _) => {
+                        " to change; the values of a set stay as they are"
+                    }
+                    Ty::Named("deque", _) => {
+                        " to change; go through its positions, `for i in 0..queue.len() { queue[i] = ..; }`"
+                    }
                     _ => "",
                 };
                 let msg = format!(

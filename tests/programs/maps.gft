@@ -25,7 +25,7 @@ fn run() uses io {
     }
     print("{} {}", len(m), get(m, 31 * 995));
     let mut total = 0;
-    for k in m { total += k / 31; }
+    for k in m.keys() { total += k / 31; }
     print(total);
     m[1] = "one";
     m[1] += " more";

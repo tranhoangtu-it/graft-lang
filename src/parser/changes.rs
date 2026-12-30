@@ -1,6 +1,7 @@
 //! What Rust changes where it is.
 
 use crate::ast::{Kind, Node};
+use crate::names;
 
 use super::habits::call;
 
@@ -74,16 +75,25 @@ pub(super) fn ends_of(range: Node, list: &Node) -> [Node; 2] {
 }
 
 /// `v.iter_mut().enumerate().for_each(|(i, x)| ..);` is a loop.
-pub(super) fn as_loop(n: &Node) -> Option<Node> {
+pub(super) fn as_loop(n: &Node, has_maps: bool) -> Option<Node> {
     fn leaves(n: &Node) -> bool {
         n.kind == Kind::Return || n.kind != Kind::Lambda && n.kids.iter().any(leaves)
     }
     let is_each = n.kind == Kind::Call && n.val == ".for_each" && n.kids.len() == 2;
+    // Of a list each element is changed by itself, see `elements.rs`; an entry of a map has two
+    // parts, one of which changes.
+    let is_entry = has_maps && n.kind == Kind::Call && n.val == ".change_each";
     let of = |n: &Node, name: &str| n.kind == Kind::Call && n.val == name && n.kids.len() == 1;
     let beside = |n: &Node| n.kind == Kind::Call && n.val == ".zip" && of(&n.kids[0], ".iter_mut");
-    let fits = is_each
-        && (of(&n.kids[0], ".enumerate") && of(&n.kids[0].kids[0], ".iter_mut")
-            || beside(&n.kids[0]))
+    // `|(key, value)| ..`
+    let takes_a_pair = |f: &Node| {
+        let names = f.kids.first().and_then(|b| names::parts(&b.val));
+        names.is_some_and(|parts| parts.len() == 2)
+    };
+    let fits = (is_entry && takes_a_pair(&n.kids[1])
+        || is_each
+            && (of(&n.kids[0], ".enumerate") && of(&n.kids[0].kids[0], ".iter_mut")
+                || beside(&n.kids[0])))
         && n.kids[1].kind == Kind::Lambda
         && n.kids[1].kids.len() == 2
         && !leaves(&n.kids[1].kids[1]);
@@ -94,14 +104,17 @@ pub(super) fn as_loop(n: &Node) -> Option<Node> {
     let names = &lambda.kids[0].val;
     let mut body = lambda.kids[1].clone();
     let (names, items) = match super::elements::in_loop(names, items, Some(&body)) {
-        Some((names, positions, places)) => {
+        Some((names, mut positions, places)) => {
+            if let Some(list) = super::elements::list_of(&items.kids).filter(|_| has_maps) {
+                super::elements::of_list(&mut positions, &list);
+            }
             body.kids.splice(0..0, places);
             (names, positions)
         }
         None => changed_in_loop(names.clone(), items.clone()),
     };
     let mut each = Node::new(Kind::ForEach, names, vec![items, body]).at(n.span);
-    super::settle::plain_loop(&mut each);
+    super::settle::plain_loop(&mut each, has_maps);
     Some(each)
 }
 
@@ -159,8 +172,15 @@ pub(super) fn changed_in_loop(names: String, items: Node) -> (String, Node) {
             lent(place_of(items.kids[0].clone())),
         );
     }
-    if of(&items, ".enumerate") && of(&items.kids[0], ".iter_mut") {
-        let list = lent(place_of(items.kids[0].kids[0].clone()));
+    if of(&items, ".enumerate") && matches!(&*items.kids[0].val, ".iter_mut" | ".values_mut") {
+        let all = &items.kids[0];
+        let parts = names::parts(&names);
+        let names = match (parts.as_deref(), &*all.val) {
+            (Some([i, value]), ".values_mut") => format!("({i}, (_, {value}))"),
+            _ if of(all, ".iter_mut") => names,
+            _ => return (names, items),
+        };
+        let list = lent(place_of(all.kids[0].clone()));
         return (names, call(".enumerate", vec![list]).at(items.span));
     }
     (names, items)

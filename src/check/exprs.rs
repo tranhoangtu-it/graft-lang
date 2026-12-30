@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::types::{is_tuple, Ty, BIG, I128, RANGE, SEALED_TYPES, U128};
+use crate::types::{is_tuple, Ty, BIG, I128, LEN, RANGE, SEALED_TYPES, U128, U64};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
@@ -45,6 +45,18 @@ pub(super) fn is_literal_for(n: &Node, ty: Ty) -> bool {
 
 fn is_comparison(op: &str) -> bool {
     matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+/// Whether numbers that are no characters lie between the ends of a range, both of which are
+/// written there. It is a list of the others then: a range goes from each number to the next.
+fn leaves_out(range: &Node) -> bool {
+    let of = |n: &Node| match n.kind {
+        Kind::Char => n.val.chars().next(),
+        Kind::Var if n.val == "char::MAX" => Some(char::MAX),
+        _ => None,
+    };
+    let ends = (of(&range.kids[0]), of(&range.kids[1]));
+    matches!(ends, (Some(from), Some(to)) if from <= '\u{D7FF}' && to >= '\u{E000}')
 }
 
 impl<'s> Checker<'s> {
@@ -108,7 +120,7 @@ impl<'s> Checker<'s> {
                 // One of 128 bits is a list: a range has room for the usual numbers only.
                 match self.both_ends(n, cx) {
                     wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
-                    Ty::Char => Some(Ty::Vec(&Ty::Char)),
+                    Ty::Char if leaves_out(n) => Some(Ty::Vec(&Ty::Char)),
                     kind => Some(Ty::range_of(kind)),
                 }
             }
@@ -187,6 +199,10 @@ impl<'s> Checker<'s> {
             "-" => ty.is_whole() || ty.has_point() || ty == BIG || Self::is_numeric(ty, cx),
             _ => ty.is_whole() || ty == Ty::Bool,
         };
+        if fits && n.val == "!" && !self.sigs.runtime && (ty == LEN || cx.is_position(ty)) {
+            // The upper bits of a length are 0, so it is no length any more, as with `wrapping_neg`.
+            return Some(U64);
+        }
         if fits {
             return Some(ty);
         }
@@ -224,7 +240,11 @@ impl<'s> Checker<'s> {
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
         // A `big` and an `i64` go together, so neither says what the other side must be.
-        let hint = hint.filter(|t| !matches!(*t, BIG | Ty::I64) || n.kids[1].kind == Kind::Char);
+        let hint = hint.filter(|t| match n.kids[1].kind {
+            Kind::Char => true,
+            Kind::Int => *t != BIG,
+            _ => !matches!(*t, BIG | Ty::I64 | Ty::Unkinded(_)),
+        });
         // By how many bits something is moved is a number of any kind.
         let hint = hint.filter(|t| !(t.is_wide() && matches!(op, "<<" | ">>")));
         let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
@@ -283,11 +303,6 @@ impl<'s> Checker<'s> {
                 return Some(BIG);
             }
         }
-        if let Some(found) = super::wide::operation(op, left, right) {
-            return Some(found);
-        }
-        // A character counts as its number, and can be added to a text.
-        let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
         let is_open = |t: Ty| matches!(t, Ty::Unkinded(_));
         let (left, right) = match (is_open(left) || is_open(right)) && !matches!(op, "<<" | ">>") {
             true if cx.unify(left, right) => (cx.resolve(left), cx.resolve(right)),
@@ -297,6 +312,8 @@ impl<'s> Checker<'s> {
         if let Some(found) = super::wide::operation(op, left, right) {
             return Some(found);
         }
+        // A character counts as its number, and can be added to a text.
+        let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
         if left != right && is_number(left) && is_number(right) || left == Ty::Char && left == right
         {
             let kind = |t: Ty| if t == Ty::Char { Ty::I64 } else { t };
@@ -494,7 +511,11 @@ impl<'s> Checker<'s> {
                             }
                         }
                         let got = c.expect(v, want, &what, cx);
+                        if let Some(got) = got {
+                            cx.goes_where_written(want, got);
+                        }
                         let param = def.members[at].slots[0].ty;
+                        c.has_room_in(v, param, cx);
                         let place = def.generics.iter().position(|g| Ty::Param(g) == param);
                         if let (Some(place), Some(Ty::Vec(_))) = (place, got.map(|g| cx.resolve(g)))
                         {
@@ -609,6 +630,11 @@ impl<'s> Checker<'s> {
         let same = match (ty, want.map(|t| cx.resolve(t))) {
             (Ty::Named(a, _), Some(Ty::Named(b, _))) => a == b,
             (Ty::Vec(_), Some(Ty::Vec(_))) => true,
+            // `let v: [u8; 2] = texts.map(|t| t.parse().unwrap_or(0));`
+            (Ty::Vec(e), Some(Ty::Arr(of, _))) if cx.has_kinds => {
+                cx.unify(*e, *of);
+                false
+            }
             // `fold(Vec::new(), ..)`, whose lambda has to know what is in the list.
             (Ty::Infer(_), Some(want @ Ty::Vec(_))) => !want.is_open(),
             _ => false,

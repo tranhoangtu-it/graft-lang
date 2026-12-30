@@ -29,6 +29,8 @@ pub(super) enum Writable {
     Temporary,
     /// It is shared with others, who only look at it.
     Behind,
+    /// An end of a range, which goes with how many numbers there are.
+    End,
 }
 
 /// Whether the value can be taken out of its place.
@@ -540,6 +542,13 @@ impl<'s> Checker<'s> {
                 prefix.push_str(field);
                 continue;
             }
+            if let (Ty::Named("range", [kind]), "start" | "end") = (ty, field) {
+                self.passed = Some(Writable::End);
+                ty = *kind;
+                prefix.push('.');
+                prefix.push_str(field);
+                continue;
+            }
             let def = match ty {
                 // How a map is made up is for the library alone.
                 Ty::Named(name, _) if SEALED_TYPES.contains(&name) && !self.sigs.runtime => None,
@@ -664,7 +673,16 @@ impl<'s> Checker<'s> {
             return Some(element(base?, json));
         }
         let position = cx.position();
-        self.child(n, 1, cx, |c, i, cx| c.expect(i, position, "index", cx));
+        self.child(n, 1, cx, |c, i, cx| {
+            let got = c.value(i, Some(position), cx)?;
+            if cx.resolve(got).is_range() {
+                let msg = "which part is meant is written with its ends: `list[r.start..r.end]`, and `list[*r.start()..=*r.end()]` for a range that was made with `..=`";
+                c.error(cx, "E0201", i, msg.to_string(), None);
+            } else if !c.goes_into(i, position, got, cx) {
+                c.mismatch(cx, i, position, got, "index");
+            }
+            Some(got)
+        });
         self.index_kept(n, base.as_ref(), mark, cx);
         let (base, container) = (base?, container?);
         let container = match container {
@@ -827,6 +845,11 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0406", n, msg.to_string(), None);
                 false
             }
+            Writable::End => {
+                let msg = "a range stays as it is; make another one: `r = r.start..end;`";
+                self.error(cx, "E0203", n, msg.to_string(), None);
+                false
+            }
         }
     }
 
@@ -923,6 +946,10 @@ impl<'s> Checker<'s> {
                 false => c.value(v, want, cx)?,
             };
             if let Some(want) = want {
+                // The type of a field is written, that of a variable need not be.
+                if name.val.contains('.') {
+                    cx.goes_where_written(want, got);
+                }
                 if !c.goes_into(v, want, got, cx) {
                     c.mismatch(cx, v, want, got, "assigned value");
                 }

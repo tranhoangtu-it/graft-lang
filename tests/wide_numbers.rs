@@ -76,19 +76,32 @@ fn numbers_of_other_types_do_not_go_together() {
     }
 }
 
-/// `let mut sum = 0;` becomes what is added to it later, which is said by a fix that is sure.
+/// `let mut sum = 0;` is what is added to it later.
 #[test]
 fn a_literal_without_a_type_becomes_what_it_meets() {
-    for body in [
-        "let mut sum = 0; let x: u128 = 1; sum += x; print(sum);",
-        "let mut list = [0; 3]; let x: i128 = 1; list[1] += x; print(list);",
-        "let mut f: u128 = 1; for i in 1..=30 { f *= i; } print(f);",
-        "let f: u128 = (1..=30).product(); print(f);",
+    for (body, want) in [
+        (
+            "let mut sum = 0; let x: u128 = 1 << 70; sum += x; print(sum);",
+            "1180591620717411303424\n",
+        ),
+        (
+            "let mut list = [0; 3]; let x: i128 = 1 << 70; list[1] += x; print(list);",
+            "[0, 1180591620717411303424, 0]\n",
+        ),
+        (
+            "let mut f: u128 = 1; for i in 1..=30 { f *= i; } print(f);",
+            "265252859812191058636308480000000\n",
+        ),
     ] {
-        let source = format!("fn main() {{ {body} }}");
-        let project = common::project_from(&source).expect("it parses");
-        let found = graft::check::check_project(&project);
-        let is_sure = |d: &graft::diag::Diagnostic| d.fix.as_ref().is_some_and(|f| f.sure);
-        assert!(!found.is_empty() && found.iter().all(is_sure), "{body}");
+        for release in [false, true] {
+            let ran = common::run_tier(&format!("fn main() {{ {body} }}"), release);
+            assert_eq!((ran.out.as_str(), ran.code), (want, 0), "{body}");
+        }
     }
+    // A range has no room for one of 128 bits, which is said by a fix that is sure.
+    let source = "fn main() { let f: u128 = (1..=30).product(); print(f); }";
+    let project = common::project_from(source).expect("it parses");
+    let found = graft::check::check_project(&project);
+    let is_sure = |d: &graft::diag::Diagnostic| d.fix.as_ref().is_some_and(|f| f.sure);
+    assert!(!found.is_empty() && found.iter().all(is_sure));
 }
