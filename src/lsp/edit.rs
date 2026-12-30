@@ -7,7 +7,7 @@ use crate::ast::{locate_with, node_at, Kind, Node};
 use crate::diag::{Diagnostic, Fix};
 use crate::json::escape;
 use crate::lexer::is_name;
-use crate::parser::{parse_all, Beside};
+use crate::parser::{parse_one_of, Beside};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 
@@ -58,7 +58,7 @@ pub fn formatting(proj: &Proj, file: usize) -> String {
 /// Whether `text` reads as exactly these items.
 fn reads_as(proj: &Proj, file: usize, text: &str, items: &[&Node], end: &[String]) -> bool {
     let module = proj.code.files.get(file).map_or("", |f| &f.module);
-    let Ok(parsed) = parse_all(text, file as u32, module) else {
+    let Ok(parsed) = parse_one_of(text, file as u32, module, &proj.beside) else {
         return false;
     };
     let wanted = printer::print_items(items.iter().copied(), end, module);

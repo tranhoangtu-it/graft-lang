@@ -436,6 +436,14 @@ pub fn read_and_parse_own(path: &Path) -> Result<Loaded, String> {
 /// One thread reads fewer bytes than this before others would have started.
 const PARALLEL_MIN: usize = 256 << 10;
 
+/// What the files of a project say to each other.
+pub(crate) fn beside_of(files: &[SourceFile]) -> Beside {
+    match files {
+        [_] => Beside::default(),
+        files => Beside::of_files(files.iter().map(|f| (f.text.as_str(), f.module.as_str()))),
+    }
+}
+
 fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
     let mut files = Vec::with_capacity(found.len());
     for f in found {
@@ -447,10 +455,7 @@ fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
         });
     }
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();
-    let beside = match files.as_slice() {
-        [_] => Beside::default(),
-        files => Beside::of_files(files.iter().map(|f| f.text.as_str())),
-    };
+    let beside = beside_of(&files);
     let parse =
         |&(i, f): &(usize, &SourceFile)| parse_one_of(&f.text, i as u32, &f.module, &beside);
     let bytes: usize = files.iter().map(|f| f.text.len()).sum();

@@ -4,7 +4,7 @@
 
 use crate::ast::Node;
 use crate::lexer::SyntaxError;
-use crate::parser::parse_all;
+use crate::parser::{parse_one_of, Beside};
 
 /// How often a file is parsed again before what is left of it is given up.
 const MAX_ROUNDS: usize = 24;
@@ -113,6 +113,7 @@ pub fn parse_around_errors(
     text: &str,
     file: u32,
     module: &str,
+    beside: &Beside,
     errors: &[SyntaxError],
 ) -> Vec<Node> {
     let starts = starts(text);
@@ -144,7 +145,7 @@ pub fn parse_around_errors(
         let Ok(rest) = std::str::from_utf8(&bytes) else {
             break;
         };
-        match parse_all(rest, file, module) {
+        match parse_one_of(rest, file, module, beside) {
             Ok(parsed) => return parsed.items,
             Err(left) => errors = left,
         }
@@ -157,8 +158,9 @@ mod tests {
     use super::*;
 
     fn names(text: &str) -> Vec<String> {
-        let errors = parse_all(text, 0, "").expect_err("it is broken");
-        let items = parse_around_errors(text, 0, "", &errors);
+        let beside = Beside::default();
+        let errors = parse_one_of(text, 0, "", &beside).expect_err("it is broken");
+        let items = parse_around_errors(text, 0, "", &beside, &errors);
         items.into_iter().map(|i| i.val).collect()
     }
 

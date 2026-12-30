@@ -1,0 +1,5 @@
+perimeter 16.00
+area 16.00
+centroid Point { x: 2.0, y: 2.0 }
+true
+Point { x: 0.5, y: 1.5 }

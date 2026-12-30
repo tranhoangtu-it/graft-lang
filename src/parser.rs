@@ -12,6 +12,7 @@ mod entries;
 mod exit_code;
 mod exprs;
 mod far;
+mod far_names;
 mod flat;
 mod habits;
 mod handed;
@@ -25,6 +26,7 @@ mod locals;
 mod looked_at_last;
 mod macros;
 mod maps;
+mod marks;
 mod modules;
 mod nested;
 mod numbered;
@@ -46,6 +48,7 @@ mod within;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
+use std::sync::Arc;
 
 use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
 use crate::inherent::is_of_numbers;
@@ -56,6 +59,7 @@ pub(crate) use changes::is_for_part;
 pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use entries::made_entry;
 pub(crate) use exprs::{binary_strength, UNARY};
+pub(crate) use far_names::FarNames;
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use nested::modules_in;
 pub(crate) use numbered::NUMBER;
@@ -127,6 +131,8 @@ pub struct Beside {
     /// `u64` in a program, and a small `some` or `err` is always the variant: one of its
     /// functions is read alone as well, and has to be what it is in its file.
     pub library: bool,
+    /// What other files declare and pass on, if a `use` needs it.
+    pub(crate) names: Arc<FarNames>,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -145,9 +151,11 @@ const LIKE_RUST: [&str; 11] = [
 ];
 
 impl Beside {
-    /// What the files of a project say to each other.
-    pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
+    /// What the files of a project say to each other: their texts, each with its module.
+    pub(crate) fn of_files<'t>(files: impl Iterator<Item = (&'t str, &'t str)> + Clone) -> Beside {
+        let texts = files.clone().map(|(text, _)| text);
         Beside {
+            names: Arc::new(FarNames::of(files)),
             ends: texts.clone().any(|text| text.contains("Drop for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
             assigns_number: texts.clone().any(operators::says_number_assigned),
@@ -295,7 +303,16 @@ fn parse_with(
     let mut modules = None;
     // The library is written in the canonical form, and its functions are read one by one.
     if errors.is_empty() && !beside.library {
-        (modules, errors) = read_as_rust(&mut toks, module, is_alone);
+        (modules, errors) = read_as_rust(&mut toks, module, &beside.names, is_alone);
+        // `use shapes::area;` beside a variable `area`: that takes a closer look.
+        if !errors.is_empty() && modules.is_none() && !is_alone {
+            let mut again = lex_all(src, &mut Vec::new());
+            let found = modules::unwrap(&mut again, module, &beside.names, true);
+            if let Ok(inside) = nested::flatten(&mut again, module, &found.tests, &beside.names) {
+                errors = finish_reading(&mut again);
+                (toks, modules) = (again, Some(inside));
+            }
+        }
     }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
@@ -376,23 +393,29 @@ fn parse_with(
 fn read_as_rust(
     toks: &mut Vec<Token>,
     module: &str,
+    others: &Arc<FarNames>,
     is_alone: bool,
 ) -> (Option<nested::Modules>, Vec<SyntaxError>) {
-    let found = modules::unwrap(toks, module);
+    let found = modules::unwrap(toks, module, others, false);
     let mut inside = None;
     // Without its file nobody can tell what a path of an item leads to; it stays as it is.
     if found.has_modules && !is_alone {
-        match nested::flatten(toks, module, &found.tests) {
+        match nested::flatten(toks, module, &found.tests, others) {
             Ok(modules) => inside = Some(modules),
             Err(errors) => return (None, errors),
         }
     }
+    (inside, finish_reading(toks))
+}
+
+/// What is left to do when the modules and the tests are out of the way.
+fn finish_reading(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
     let errors = imports::bring_in(toks);
     if errors.is_empty() {
         inner::tell_apart(toks);
         handles::share(toks);
     }
-    (inside, errors)
+    errors
 }
 
 /// The item with the full name it has in `module`.
@@ -1079,7 +1102,7 @@ mod tests {
                 let mut errors = Vec::new();
                 let before = lex_all(&file.text, &mut errors);
                 let mut after = before.clone();
-                errors.extend(read_as_rust(&mut after, "", false).1);
+                errors.extend(read_as_rust(&mut after, "", &Arc::default(), false).1);
                 assert!(errors.is_empty(), "{errors:?}");
                 assert_eq!(before.len(), after.len());
                 for (a, b) in before.iter().zip(&after) {

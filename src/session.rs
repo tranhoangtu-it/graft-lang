@@ -13,7 +13,7 @@ use crate::codegen::FnCode;
 use crate::defs::{is_generic, is_implied, is_reserved, module_of};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
-use crate::parser::{number_lines, parse_all, parse_beside, Beside};
+use crate::parser::{number_lines, parse_beside, parse_one_of, Beside};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer::{self, lines_between};
 use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
@@ -300,10 +300,11 @@ impl Session {
                 ..SourceFile::new(*path, *text)
             })
             .collect();
+        let beside = project::beside_of(&files);
         let parsed = files
             .iter()
             .enumerate()
-            .map(|(i, f)| parse_all(&f.text, i as u32, &f.module))
+            .map(|(i, f)| parse_one_of(&f.text, i as u32, &f.module, &beside))
             .collect();
         Session::from_loaded(Loaded { files, parsed })
     }
@@ -893,7 +894,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_all, read_back, Beside};
+    use super::{read_back, Beside};
+    use crate::parser::parse_all;
     use std::path::Path;
 
     /// A patch reads the item it changes back by itself, without the rest of its file.

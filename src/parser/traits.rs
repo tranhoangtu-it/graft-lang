@@ -574,7 +574,7 @@ impl Parser {
                             && operators::is_number_assigned(&self.toks[i..], &other_names);
                         self.beside.has_function(own);
                         self.beside.says(own);
-                        self.functions.push(super::nested::plain(own));
+                        self.functions.push(super::marks::plain(own));
                     }
                 }
                 _ => {}

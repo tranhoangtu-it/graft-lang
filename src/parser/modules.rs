@@ -4,6 +4,8 @@
 
 use crate::lexer::{Token, T};
 
+use super::far_names::FarNames;
+
 fn is_word(t: Option<&Token>, word: &str) -> bool {
     matches!(t.map(|t| &t.t), Some(T::Ident(w)) if w == word)
 }
@@ -168,11 +170,21 @@ pub(super) struct Found {
 }
 
 /// Leaves out the ways of Rust to declare modules and tests. `file` is the module the file is.
-pub(super) fn unwrap(toks: &mut Vec<Token>, file: &str) -> Found {
+/// Whoever has to know what every name means `looks_closer`.
+pub(super) fn unwrap(
+    toks: &mut Vec<Token>,
+    file: &str,
+    others: &FarNames,
+    looks_closer: bool,
+) -> Found {
     // What such a file imports can be hidden by what the modules around it have.
     let is_inner = file.contains("::");
     let mut is_of_rust = false;
-    let mut found = Found::default();
+    // What other files pass on is looked up for every path.
+    let mut found = Found {
+        has_modules: looks_closer || !others.is_empty(),
+        ..Found::default()
+    };
     let mut has_any = false;
     let mut has_mod = false;
     for (i, t) in toks.iter().enumerate() {

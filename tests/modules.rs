@@ -340,6 +340,61 @@ pub fn own() -> i32 { base() * 1000 + max(3, 4) * 10000 + crate::base() * 100000
     assert_eq!(folder.says(&["run", "."]), "1212 142512 5\n");
 }
 
+/// `use shapes::*;` for a file, and names that one module passes on from another.
+#[test]
+fn a_use_can_go_through_other_files() {
+    let main = "mod shapes;
+mod util;
+use shapes::prelude::*;
+use shapes::{Circle, Kind};
+use util::*;
+fn main() {
+    let c = Circle::new(2.0);
+    println!(\"{:.2} {} {:?}\", c.area(), describe(&c), Kind::Round);
+    println!(\"{} {} {}\", twice(3), shapes::size(&c), LIMIT);
+    println!(\"{}\", match shapes::Kind::Flat(2) { Kind::Round => 0, Kind::Flat(n) => n });
+    let twice = twice(4);
+    println!(\"{twice} {}\", max(3, 4));
+}
+use std::cmp::max;
+";
+    let shapes = "pub mod circle;
+mod kinds;
+pub mod prelude { pub use super::describe; pub use super::Shape; }
+pub use self::kinds::*;
+pub use circle::size_of as size;
+pub use circle::Circle;
+pub trait Shape { fn area(&self) -> f64; }
+pub fn describe(s: &impl Shape) -> String { format!(\"{:.1}\", s.area()) }
+";
+    let kinds = "#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind { Round, Flat(i32) }
+use Kind::*;
+pub fn usual() -> Kind { if true { Round } else { Flat(1) } }
+";
+    let circle = "use super::{usual, Kind, Shape};
+#[derive(Debug, PartialEq)]
+pub struct Circle { r: f64, kind: Kind }
+impl Circle { pub fn new(r: f64) -> Self { Circle { r, kind: usual() } } }
+impl Shape for Circle { fn area(&self) -> f64 { 3.0 * self.r * self.r } }
+pub fn size_of(c: &Circle) -> f64 { if c.kind == Kind::Round { c.r } else { 0.0 } }
+";
+    let util = "pub const LIMIT: usize = 10;
+pub fn twice(x: i32) -> i32 { x * 2 }
+pub fn max(a: i32, b: i32) -> i32 { a + b + 1000 }
+";
+    let files = [
+        ("src/main.rs", main),
+        ("src/shapes/mod.rs", shapes),
+        ("src/shapes/kinds.rs", kinds),
+        ("src/shapes/circle.rs", circle),
+        ("src/util.rs", util),
+    ];
+    let folder = Folder::new("module-passed-on", &files);
+    let want = "12.00 12.0 Round\n6 2 10\n2\n8 4\n";
+    assert_eq!(folder.says(&["run", "."]), want);
+}
+
 /// An operator that one file says about a type of another.
 #[test]
 fn an_operator_can_be_in_another_module_than_its_type() {

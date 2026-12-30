@@ -1,0 +1,7 @@
+["logger", "keys"]
+["logger"]
+["logger", "keys"]
+["logger", "keys"]
+["logger"]
+Key('a'); Click { x: 1, y: -2 }; Key('b'); Key('a'); Quit
+{'a': 2, 'b': 1}

@@ -12,7 +12,7 @@ use crate::check::{self, Signatures};
 use crate::diag::Diagnostic;
 use crate::lexer::SyntaxError;
 use crate::package::MANIFEST;
-use crate::parser::parse_all;
+use crate::parser::{parse_one_of, Beside};
 use crate::project::{self, module_of_path, Project, SourceFile};
 
 use super::index::Index;
@@ -52,6 +52,8 @@ pub struct Proj {
     /// What `graft check` says about these texts.
     pub diagnostics: Vec<Diagnostic>,
     pub index: OnceCell<Index>,
+    /// What the files say to each other.
+    pub beside: Beside,
     stale: bool,
 }
 
@@ -67,6 +69,7 @@ impl Proj {
             sigs: check::signatures(&[]),
             diagnostics: Vec::new(),
             index: OnceCell::new(),
+            beside: Beside::default(),
             stale: true,
         }
     }
@@ -147,13 +150,18 @@ impl Proj {
             return;
         }
         let mut start = 0;
+        let beside = project::beside_of(&self.code.files);
+        // What one file says can change how the others are read.
+        let is_other = beside != self.beside;
+        self.beside = beside;
         for (k, (unit, file)) in self.units.iter_mut().zip(&self.code.files).enumerate() {
-            if unit.changed {
+            if unit.changed || is_other {
+                let (module, beside) = (&file.module, &self.beside);
                 let (items, end_comments, errors) =
-                    match parse_all(&file.text, k as u32, &file.module) {
+                    match parse_one_of(&file.text, k as u32, module, beside) {
                         Ok(p) => (p.items, p.end_comments, Vec::new()),
                         Err(errors) => (
-                            parse_around_errors(&file.text, k as u32, &file.module, &errors),
+                            parse_around_errors(&file.text, k as u32, module, beside, &errors),
                             Vec::new(),
                             errors,
                         ),
