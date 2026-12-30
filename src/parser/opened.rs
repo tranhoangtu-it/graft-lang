@@ -84,6 +84,7 @@ impl Parser {
                 T::Comma if open > 0 => {}
                 // `Name::MAX`
                 T::Ident(w) if w.contains("::") || w == "None" => return true,
+                T::Ident(w) if open > 0 && w == "none" => return true,
                 T::Mut | T::Amp | T::AndAnd | T::Ident(_) => {}
                 T::Assign | T::Colon | T::Semi | T::Comma | T::Pipe | T::In => return false,
                 T::RParen | T::Eof => return false,

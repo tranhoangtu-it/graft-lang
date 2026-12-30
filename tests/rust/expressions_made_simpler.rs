@@ -10,7 +10,7 @@ use Expr::*;
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Num(n @ i64::MIN..=-1) => write!(f, "({n})"),
+            Num(n @ -99..=-1) => write!(f, "({n})"),
             Num(n) => write!(f, "{n}"),
             Var(v) => write!(f, "{v}"),
             Bin(op @ (Op::Add | Op::Sub), a, b) => write!(f, "({a} {} {b})", if *op == Op::Add { '+' } else { '-' }),
