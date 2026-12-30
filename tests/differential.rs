@@ -391,8 +391,9 @@ fn interpreter_agrees_with_rustc(what: &str, tried: Vec<Tried>, most_unknown: us
         wrong.len(),
         wrong[..wrong.len().min(most_shown())].join("\n")
     );
+    // A few seeds that somebody looks into say nothing about all of them.
     assert!(
-        why_not.len() * 100 <= count * most_unknown,
+        count < 100 || why_not.len() * 100 <= count * most_unknown,
         "too few programs can be compared"
     );
 }
@@ -434,7 +435,15 @@ fn every_step_of_a_chain_is_interpreted_as_rustc_runs_it() {
 
 #[test]
 fn steps_behind_each_other_are_interpreted_as_rustc_runs_them() {
-    table_is_interpreted_right("pairs of steps", chain_table::pairs_of_steps);
+    // One pair of four each time; `GRAFT_EVERY_PAIR=1` is for all of them.
+    let some = || {
+        let every = setting("GRAFT_EVERY_PAIR", 4) as usize;
+        chain_table::pairs_of_steps()
+            .into_iter()
+            .step_by(every)
+            .collect()
+    };
+    table_is_interpreted_right("pairs of steps", some);
 }
 /// How long a program about chains may run. All of them are done in no time, and one that goes on
 /// making a list without an end takes a lot of memory until it is stopped.

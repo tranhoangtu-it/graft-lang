@@ -688,6 +688,23 @@ impl<'a> Machine<'a> {
         *chain = Chain::Take(Source::new(whole), ends_at);
     }
 
+    /// The same for `count`, of which `take` has one of its own that asks for the values.
+    fn folded_to_count(&self, from: &Source) {
+        match &*from.0.borrow() {
+            Chain::Take(..) => return,
+            Chain::Enumerate(of, _) | Chain::Peekable(of, _) => return self.folded_to_count(of),
+            Chain::Skip(of, count) if self.trusted_len(of).is_some_and(|n| *count <= n) => {
+                return self.folded_to_count(of);
+            }
+            Chain::Both(a, b) => {
+                let sides = [a, b].into_iter().flatten();
+                return sides.for_each(|side| self.folded_to_count(side));
+            }
+            _ => {}
+        }
+        self.folded(from);
+    }
+
     /// How many values are left. Rust knows it for these without asking for one, and for no other.
     fn known_size(&self, from: &Source) -> Option<usize> {
         let of = |from: &Source| self.known_size(from);
@@ -823,9 +840,12 @@ impl<'a> Machine<'a> {
         }
         if matches!(
             name,
-            "for_each" | "fold" | "count" | "partition" | "unzip" | "sum" | "product"
+            "for_each" | "fold" | "partition" | "unzip" | "sum" | "product"
         ) {
             self.folded(from);
+        }
+        if name == "count" {
+            self.folded_to_count(from);
         }
         Ok(match name {
             "sum" | "product" => {
@@ -1016,7 +1036,7 @@ impl<'a> Machine<'a> {
             "len" => match self.known_size(from).filter(|_| n.val != ".count") {
                 Some(size) => number(size),
                 None => {
-                    self.folded(from);
+                    self.folded_to_count(from);
                     number(self.all_of(from)?.len())
                 }
             },

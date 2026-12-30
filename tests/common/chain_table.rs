@@ -300,6 +300,41 @@ pub fn single_steps() -> Vec<Tabled> {
         out.push(ended(&chain, ".next()"));
         out.push(ended(&chain, ".collect::<Vec<_>>()"));
     }
+    // What `take` and `skip` leave out is asked for in some of these and not in others.
+    let few = [
+        ".take(2).rev().step_by(2).next()",
+        ".take(2).rev().step_by(2).nth(1)",
+        ".take(1).rev().nth(1)",
+        ".skip(9).take(3).collect::<Vec<_>>()",
+        ".skip(9).map(|x| say(x)).take(3).count()",
+        ".skip(9).take(3).enumerate().count()",
+        ".skip(9).take(3).map(|x| say(x)).count()",
+        ".skip(9).take(3).chain(1i64..4).skip(1).count()",
+        ".skip(9).take(3).sum::<i64>()",
+        ".skip(9).take(3).max()",
+        ".skip(9).take(3).last()",
+        ".zip(w.iter().filter(|x| say(**x) > 6)).map(|(a, b)| a + b).count()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).count()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).sum::<i64>()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).max()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).collect::<Vec<_>>()",
+        ".rev().zip(w.iter()).filter(|(a, _)| say(*a) != 5).map(|(a, _)| a).collect::<Vec<_>>()",
+        ".rev().zip(w.iter()).filter(|(a, _)| say(*a) != 5).map(|(a, _)| a).sum::<i64>()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).next_back()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).rev().collect::<Vec<_>>()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).any(|x| x == 0)",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).take(4).collect::<Vec<_>>()",
+        ".rev().zip(w.iter()).map(|(a, b)| a + b).skip(1).collect::<Vec<_>>()",
+        ".chain(1i64..3).zip(w.iter()).map(|(a, b)| a + b).sum::<i64>()",
+        ".inspect(|x| { say(*x); }).zip(w.iter()).map(|(a, b)| a + b).sum::<i64>()",
+        ".take(4).zip(w.iter()).map(|(a, b)| a + b).sum::<i64>()",
+        ".step_by(1).zip(w.iter()).map(|(a, b)| a + b).sum::<i64>()",
+        ".skip(1).zip(w.iter()).map(|(a, b)| a + b).max()",
+        ".enumerate().zip(w.iter()).map(|((i, a), b)| a + b + i as i64).max()",
+        ".skip(9).collect::<Vec<_>>()",
+        ".rev().skip(9).take(3).collect::<Vec<_>>()",
+    ];
+    out.extend(few.map(|end| ended(FROM, end)));
     let zipped = format!("{FROM}.zip(w.iter().map(|x| say(*x))).map(|(a, b)| a - b)");
     for (chain, goes) in [(FROM, Counted), (&zipped, Counted)] {
         for (end, least) in ENDS {
