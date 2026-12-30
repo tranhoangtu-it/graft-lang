@@ -94,6 +94,12 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
+            // `map.entry(key).or_default();` makes the entry that a map lacks.
+            Kind::Ref if e.val == "&mut" => !e.kids.first().is_some_and(|place| {
+                let base = place.kids.first().and_then(|b| b.ty.get());
+                let is_map = matches!(base.map(Ty::target), Some(Ty::Named("map" | "BTreeMap", _)));
+                place.kind == Kind::Index && is_map
+            }),
             // `dbg!(a, b);`
             Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
                 let given = part.kids.first().unwrap_or(part);

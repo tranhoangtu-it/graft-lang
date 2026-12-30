@@ -1,0 +1,47 @@
+max f
+min b
+max_by f
+min_by b
+max_by_key f
+min_by_key b
+into max f
+into min b
+copied max f
+rev max a
+rev min g
+filter max e
+cmp::max c
+cmp::min a
+a.max c a.min a
+opt c a
+tuple c a
+clamp e b a
+clamp eq x y
+minmax b f
+sort bdgeacf
+sort_by rev acfebdg
+sort_by_key rev acfebdg
+sort_unstable [1, 1, 1, 2, 3, 3, 3]
+sort reverse fcaegdb
+dedup bea
+dedup_by_key bea
+dedup_by acef
+contains true position Some(4)
+rposition Some(2)
+heap peek 3
+heap [3, 3, 3, 2, 1, 1, 1]
+heap rev [1, 1, 1, 2, 3, 3, 3]
+set gef
+fmax 7.25
+fmin -1.0
+partial max Some(7.25)
+partial min Some(-1.0)
+total max Some(7.25)
+total min Some(-1.0)
+zero Some(0.0) Some(0.0)
+fclamp 3 1 2
+iclamp 3 1 2
+len max dd min a
+str max e min a
+pairs Some((2, 'c')) Some((1, 'a'))
+pairs cmp Some((2, 'c')) Some((1, 'a'))

@@ -994,7 +994,12 @@ impl Parser {
             _ => self.ident("a field name")?,
         };
         let value = if self.eat(&T::Colon)? {
-            self.expr(0)?
+            // The `}` after it ends the literal, so a `.collect()` there makes what the field
+            // holds and not what the function gives.
+            let returned = self.returned.take();
+            let value = self.expr(0);
+            self.returned = returned;
+            value?
         } else {
             Node::new(Kind::Var, field.clone(), vec![]).at(self.span(start, end))
         };

@@ -161,6 +161,16 @@ impl<'s> Checker<'s> {
         if n.val == crate::ast::ONE_BY_ONE {
             return self.one_by_one(n, cx);
         }
+        // `T::max(a, b)` for a type parameter `T` is `max(a, b)`, which is there for any type,
+        // unless a trait of the program gives `T` a function of that name.
+        let written = match self.of_param(written, cx) {
+            Some((param, any @ ("max" | "min" | "clamp" | "cmp" | "partial_cmp")))
+                if self.function_by_trait(param, any, cx).is_none() =>
+            {
+                any
+            }
+            _ => written,
+        };
         if let Some((param, function)) = self.of_param(written, cx) {
             // `T::new(a)` for a type parameter `T`.
             let sigs: &'s Signatures = self.sigs;
@@ -1367,10 +1377,27 @@ impl<'s> Checker<'s> {
             (Kind::Var, _) => true,
             (Kind::Call, Some(Ty::Named(function, _))) => {
                 let is_copy = matches!(function, "clone" | "format" | "std::to_string");
-                is_copy || function.starts_with("std::new_") || self.makes_own(n)
+                is_copy
+                    || function.starts_with("std::new_")
+                    || self.makes_own(n)
+                    || Self::makes_list(n, function)
             }
             _ => false,
         }
+    }
+
+    /// Whether a function of the library makes a list of its own, as in
+    /// `&mut "abcd".chars().collect()` and `&mut v.iter().map(f).collect()`. An element that
+    /// is a list itself, as `rows.max()` gives one, is a part of what it was taken from in
+    /// Rust, and so is what a function such as `iter_mut` gives.
+    fn makes_list(n: &Node, function: &str) -> bool {
+        let of_lists = ["std::string::", "std::vec::", "std::range::", "std::iter::"];
+        let made = n.ty.get();
+        let is_list = matches!(made, Some(Ty::Vec(_) | Ty::Named("deque", _)));
+        let first = n.kids.first().and_then(|k| k.ty.get()).map(Ty::target);
+        let is_element = first.and_then(Ty::element) == made;
+        let lends = function.ends_with("_mut") || function.ends_with("by_ref");
+        is_list && !is_element && !lends && of_lists.iter().any(|m| function.starts_with(m))
     }
 
     /// Whether the value is made here by the program itself. What a function of the library

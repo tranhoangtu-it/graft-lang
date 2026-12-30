@@ -624,6 +624,13 @@ impl<'a> Lowerer<'a> {
                 let word = self.lend(a, ty)?;
                 Ok(vec![self.hash(ty, word)?])
             }
+            "__order" => {
+                let ty = self.ty(a)?.target();
+                let mut left = [self.lend(a, ty)?];
+                let right = self.after(&mut left, |s| s.lend(&n.kids[1], ty))?;
+                let [left] = left;
+                Ok(vec![self.order(ty, left, right)?])
+            }
             "__plus" | "__times" => {
                 let ty = self.ty(a)?;
                 let mut left = [self.lend(a, ty)?];

@@ -1,0 +1,28 @@
+[Low, Mid(1), Mid(3), High { a: 0, b: 9 }, High { a: 1, b: 1 }, High { a: 1, b: 2 }]
+Some(High { a: 1, b: 2 }) Some(Low)
+true true
+Equal
+["0.9z", "1.2a", "1.2ab", "1.2b", "1.10"]
+true true
+Equal
+Some("")
+Some(Less) None
+Some(Less) Some(Equal)
+true false false
+["fig", "plum", "pear", "kiwi", "date", "apple"]
+Some("apple") Some("fig")
+false true
+true false true
+Greater Equal
+true Greater
+true true true
+true true true
+true true true
+true false
+true true
+true true
+Greater Greater
+Less Less
+true true true
+[(2, 'A'), (2, 'a'), (1, 'a'), (1, 'z')]
+[(1, 'z'), (1, 'a'), (2, 'a'), (2, 'A')]
