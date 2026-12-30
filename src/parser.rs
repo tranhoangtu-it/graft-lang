@@ -14,6 +14,7 @@ mod inner;
 mod items;
 mod late;
 mod lengths;
+mod looked_at_last;
 mod macros;
 mod maps;
 mod modules;
@@ -478,6 +479,8 @@ struct Parser {
     retargeted: Vec<targets::Own>,
     /// The functions of the file that return a `&mut`.
     lenders: Vec<String>,
+    /// The functions that were read so far and take `&mut self`.
+    changers: Vec<String>,
     /// The fields of the structs of the file.
     fields: HashMap<String, Vec<String>>,
     /// Variants that stand without the name of their enum, with their whole names.
@@ -589,6 +592,7 @@ impl Parser {
             known: Vec::new(),
             retargeted: Vec::new(),
             lenders: Vec::new(),
+            changers: Vec::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
             apart: Vec::new(),
@@ -648,6 +652,7 @@ impl Parser {
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
+            changers: mem::take(&mut self.changers),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
             told: mem::take(&mut self.told),

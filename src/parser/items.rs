@@ -3,6 +3,7 @@
 use std::mem;
 
 use crate::ast::{Kind, Node, NEVER};
+use crate::defs::last_part;
 use crate::lexer::{is_name, Comment, SyntaxError, T};
 
 use super::handles::settle_stars;
@@ -380,6 +381,10 @@ impl Parser {
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
         let mut generics = self.anonymous.take().unwrap_or_default();
+        let own = params.kids.first().filter(|p| p.val == "self");
+        if matches!(own.and_then(|p| p.kids[0].ty.get()), Some(Ty::Ref(_, true))) {
+            self.changers.push(last_part(&name).to_string());
+        }
         for p in &params.kids {
             self.note_reader(&p.val, p.kids[0].ty.get(), &generics);
         }

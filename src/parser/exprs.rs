@@ -683,12 +683,7 @@ impl Parser {
             // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
             T::LBrace if !self.header => {
                 let body = self.block()?;
-                let span = body.span;
-                self.tails = true;
-                let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
-                let arm = Node::new(Kind::Arm, "", vec![any, body]).at(span);
-                let value = Node::new(Kind::Int, "0", vec![]).at(span);
-                return Ok(Node::new(Kind::Match, "", vec![value, arm]).at(span));
+                return Ok(self.block_as_value(body));
             }
             T::LBrace => {
                 return self.err(

@@ -1,0 +1,12 @@
+2 2
+1 ann 2 ann
+2 5
+Ids { n: 3 } 3
+[     3] [1, 2, 7] 3
+[1, 2, 7] 4:ann
+[1, 2] Some(7)
+4 [1] Some(2) 5 ann
+Some('a') Some('b') ann
+ann 3 ANN
+[4] Some(5)
+10 [] Some(1)
