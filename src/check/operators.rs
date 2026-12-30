@@ -232,6 +232,11 @@ impl<'s> Checker<'s> {
                 Kind::AssignTuple => return i + 1 < parent.kids.len(),
                 Kind::Ref => return parent.val == "&mut",
                 Kind::Call if i == 0 && parent.val.starts_with('.') => {
+                    // `take` of an `option`, or of a set with a value. The one that is given a
+                    // number says how many of them.
+                    if parent.val == ".take" {
+                        return parent.kids.get(1).is_none_or(|x| x.kind != Kind::Int);
+                    }
                     let of = n.ty.get().map(Ty::target);
                     return self.changes_receiver(&parent.val[1..], parent.kids.len(), of);
                 }
@@ -261,10 +266,7 @@ impl<'s> Checker<'s> {
             let first = params.first().filter(|_| params.len() == count);
             matches!(first, Some(Ty::Ref(_, true) | Ty::Slice(_, true)))
         };
-        // Of an `option`, or of a set with the value to take.
-        if name == "take" {
-            return true;
-        }
+
         let of_library = of.and_then(receiver_module).map(|m| vec![m]);
         let modules = of_library.unwrap_or(LISTS.to_vec());
         let name = super::foreign::same(name, count, true).unwrap_or(name);

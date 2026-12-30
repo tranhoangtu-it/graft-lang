@@ -470,7 +470,8 @@ impl Parser {
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
         // `s.iter().take(n)` of a set is not its own `take`.
-        if goes_on && n.val == ".take" && n.kids.len() == 2 && n.kids[1].kind != Kind::Int {
+        let has_count = n.val == ".take" && n.kids.len() == 2 && n.kids[1].kind != Kind::Int;
+        if has_count && (goes_on || self.is_iterator(&n.kids[0])) {
             n.val = crate::ast::TAKE_SOME.to_string();
         }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {

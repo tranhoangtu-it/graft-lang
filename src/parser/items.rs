@@ -469,6 +469,7 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
+        self.iterators.clear();
         let mut body = self.block()?;
         if let Some(last) = body.kids.last().filter(|_| gives_iterator) {
             self.not_too_early(last)?;
