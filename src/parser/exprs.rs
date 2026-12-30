@@ -283,7 +283,14 @@ impl Parser {
                     self.bump()?;
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
-                    habits::element(n, index).at(self.span(start, end))
+                    let span = self.span(start, end);
+                    let is_byte = n.kind == Kind::Call && n.val == ".bytes";
+                    let found = habits::element(n, index).at(span);
+                    match is_byte && found.kids[1].kind != Kind::Range {
+                        // One of the bytes of a text, as Rust has them: a `u8`.
+                        true => Node::new(Kind::Call, "to_u8", vec![found]).at(span),
+                        false => found,
+                    }
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
@@ -617,7 +624,10 @@ impl Parser {
         let (kind, val) = match t {
             T::Raw(bytes) => {
                 let span = self.span(start, end);
-                let number = |b: u8| Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                let number = |b: u8| {
+                    let digits = Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                    Node::new(Kind::Call, "to_u8", vec![digits]).at(span)
+                };
                 let numbers = bytes.into_iter().map(number).collect();
                 return Ok(Node::new(Kind::ArrayLit, "", numbers).at(span));
             }

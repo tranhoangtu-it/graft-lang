@@ -756,7 +756,7 @@ fn try_string(s: &string) -> result<string, string> {
 
 // ---- parts ------------------------------------------------------------------
 
-fn bytes(s: &string) -> vec<i64> {
+fn bytes(s: &string) -> vec<u8> {
     let mut out: vec<i64> = __room(len(s));
     for b in s {
         out.push(b);

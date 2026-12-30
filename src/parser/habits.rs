@@ -668,7 +668,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "as_deref_mut" if count == 1 => call(".as_mut", args),
         "into_owned" if count == 1 => call("clone", args),
         "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
-        "as_bytes" if count == 1 => call(".bytes", args),
+        "as_bytes" | "into_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
             call(&format!(".{name}"), args.swap_remove(0).kids)
@@ -1407,6 +1407,10 @@ impl Parser {
             false
         };
         rest.iter().enumerate().all(|(i, t)| {
+            // A text that shows the variable between `{` and `}` may show all of it.
+            if let T::Str(text) = t {
+                return !text.contains(&format!("{{{name}"));
+            }
             let T::Ident(word) = t else {
                 return true;
             };
