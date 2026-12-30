@@ -3,7 +3,9 @@
 
 pub mod interp;
 pub mod linux;
+pub mod random_chain;
 pub mod random_program;
+pub mod rustc;
 
 use graft::build;
 use graft::check;
@@ -13,6 +15,7 @@ use graft::optimize;
 use graft::parser;
 use graft::project::{syntax_diag, Project, SourceFile};
 use graft::runner::{self, Input};
+use graft::session::Session;
 
 /// Runs `f` on a stack as large as the CLI's, for tests that recurse deeply.
 pub fn on_big_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -33,6 +36,14 @@ pub fn project_from(src: &str) -> Result<Project, Box<Diagnostic>> {
     })
 }
 
+/// A checked program whose text is Rust, with everything put right that a build reads as it is
+/// meant, and the errors that are left. `Err` when it can't even be read.
+pub fn project_from_rust(src: &str) -> Result<(Project, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let mut session = Session::from_sources(&[("main.gft", src)])?;
+    graft::repair::understand(&mut session);
+    let left = session.diagnostics();
+    Ok((session.into_project(), left))
+}
 /// Error codes from the syntax check, or the semantic check when the syntax is fine.
 pub fn diag_codes(src: &str) -> Vec<String> {
     match project_from(src) {
@@ -76,6 +87,10 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
     if !diags.is_empty() {
         return Err(diags);
     }
+    Ok(link(os, &proj, release))
+}
+
+fn link(os: Os, proj: &Project, release: bool) -> Vec<u8> {
     let sigs = check::signatures(&proj.items);
     let code = if release {
         let items = optimize::program(&proj.items, "main");
@@ -83,7 +98,7 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
     } else {
         build::compile(os, &proj.items, &sigs, "main").expect("codegen")
     };
-    Ok(code.link(vec!["test.gft".to_string()]).expect("link"))
+    code.link(vec!["test.gft".to_string()]).expect("link")
 }
 
 /// What a program printed, what it reported as errors, and its exit code.
@@ -132,15 +147,22 @@ pub fn run_full(src: &str) -> Ran {
 }
 
 pub fn run_tier(src: &str, release: bool) -> Ran {
-    let os = target();
-    let image = match compile_tier(os, src, release) {
-        Ok(b) => b,
+    match compile_tier(target(), src, release) {
+        Ok(image) => run_image(image),
         Err(d) => panic!(
             "program should compile, got: {:?}",
             d.iter().map(Diagnostic::to_human).collect::<Vec<_>>()
         ),
-    };
-    match os {
+    }
+}
+
+/// Builds a program that has been checked and runs it.
+pub fn run_project(proj: &Project, release: bool) -> Ran {
+    run_image(link(target(), proj, release))
+}
+
+fn run_image(image: Vec<u8>) -> Ran {
+    match target() {
         Os::Linux => {
             assert!(
                 linux::available(),
