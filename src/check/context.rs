@@ -853,10 +853,12 @@ impl<'a> Cx<'a> {
         }
         let mut n = self.f;
         for (level, (_, at)) in self.path.iter().enumerate() {
-            let is_loop = matches!(
-                n.kind,
-                Kind::While | Kind::Loop | Kind::ForEach | Kind::ForRange | Kind::ForThrough
-            );
+            // What a `for` goes through is worked out once.
+            let is_loop = match n.kind {
+                Kind::While | Kind::Loop => true,
+                Kind::ForEach | Kind::ForRange | Kind::ForThrough => at + 1 == n.kids.len(),
+                _ => false,
+            };
             if level > depth && is_loop && assigns(n, name) {
                 return true;
             }
@@ -871,6 +873,8 @@ impl<'a> Cx<'a> {
         while let Some(var) = into.pop() {
             if self.come_to.insert((cursor, var)) {
                 into.extend(self.origins.get(&var).into_iter().flatten());
+                let further = self.come_to.iter().filter(|(of, _)| *of == var);
+                into.extend(further.map(|(_, place)| *place));
             }
         }
     }

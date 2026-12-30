@@ -51,20 +51,98 @@ pub(super) fn as_places(mut value: Node, how: &str) -> Node {
 /// text or a list, or what a function gives. No variable can stand for the place of one.
 pub(super) fn is_made(n: &Node) -> bool {
     match n.kind {
-        Kind::Ref => is_made(&n.kids[0]),
+        Kind::Var => false,
+        Kind::Ref | Kind::Try => is_made(&n.kids[0]),
         Kind::If | Kind::Match => n.kids[1..].iter().any(is_made),
         Kind::Arm | Kind::Block => n.kids.last().is_some_and(is_made),
         Kind::Index => super::changes::is_part(n) || is_made(&n.kids[0]),
         Kind::Field => is_made(&n.kids[0]),
         // Another look at the same place.
-        Kind::Call if matches!(&*n.val, ".as_ref" | ".as_deref") => is_made(&n.kids[0]),
+        Kind::Call if matches!(&*n.val, ".as_ref" | ".as_deref" | ".iter" | ".iter_mut") => {
+            is_made(&n.kids[0])
+        }
         Kind::Call => !matches!(
             &*n.val,
             "panic" | "unreachable" | "todo" | "unimplemented" | "exit"
         ),
-        Kind::Str | Kind::StructLit | Kind::ArrayLit | Kind::ArrayRepeat => true,
-        _ => false,
+        _ => crate::ast::is_value(n),
     }
+}
+
+/// What one of several places gets at once.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Gets {
+    /// The variable stands for a place and gets another one.
+    Target,
+    /// What the variable stands for changes: `*a`.
+    There,
+    /// A value like any other.
+    Value,
+}
+
+/// `(a, b) = (b, a);` and `std::mem::swap(&mut a, &mut b)` where `a` or `b` is a `&mut`:
+/// the variables get the targets, and nothing that they stand for changes. All of the values
+/// come first.
+pub(super) fn all_at_once(all: Vec<(Node, Node, Gets)>, span: Span) -> Node {
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    let mentions = super::lengths::mentions;
+    let any_taken = |end: &str| {
+        let mut names =
+            (1..=all.len()).flat_map(|i| [format!("next_{i}{end}"), format!("value_{i}{end}")]);
+        names.any(|name| {
+            all.iter()
+                .any(|(p, v, _)| mentions(p, &name) || mentions(v, &name))
+        })
+    };
+    let mut end = String::new();
+    while any_taken(&end) {
+        end.push('_');
+    }
+    let (mut first, mut then) = (Vec::new(), Vec::new());
+    for (i, (place, value, gets)) in all.into_iter().enumerate() {
+        let (name, value) = match gets {
+            Gets::Target => (format!("next_{}{end}", i + 1), as_places(value, "&mut")),
+            _ => (format!("value_{}{end}", i + 1), value),
+        };
+        let unknown = new(Kind::Type, "_", vec![]);
+        first.push(new(Kind::Let, &name, vec![unknown, value]));
+        let value = new(Kind::Var, &name, vec![]);
+        then.push(match (place.kind, gets) {
+            (_, Gets::Target) => new(Kind::Assign, &place.val, vec![as_places(value, "&mut")]),
+            (Kind::Var, Gets::Value) => new(Kind::Assign, &place.val, vec![value]),
+            _ => new(Kind::AssignIndex, "", vec![place, value]),
+        });
+    }
+    first.extend(then);
+    let body = new(Kind::Block, "", first);
+    let arm = new(Kind::Arm, "", vec![new(Kind::Pattern, "_", vec![]), body]);
+    new(Kind::Match, "", vec![new(Kind::Int, "0", vec![]), arm])
+}
+
+/// Every `(a, b) = (b, a);` in `n` as said there, if one of the places is such a variable.
+/// `is_one` says which are.
+pub(super) fn tuples_of_targets(n: &mut Node, is_one: &dyn Fn(&str) -> bool) {
+    n.kids.iter_mut().for_each(|k| tuples_of_targets(k, is_one));
+    if n.kind != Kind::AssignTuple {
+        return;
+    }
+    let Some((value, places)) = n.kids.split_last() else {
+        return;
+    };
+    let is_target = |p: &Node| p.kind == Kind::Var && is_one(&p.val);
+    let is_tuple = value.kind == Kind::StructLit && value.kids.len() == places.len();
+    if !is_tuple || !places.iter().any(is_target) {
+        return;
+    }
+    let all = places.iter().zip(&value.kids).map(|(place, part)| {
+        let gets = match is_target(place) {
+            true => Gets::Target,
+            false => Gets::Value,
+        };
+        (place.clone(), part.kids[0].clone(), gets)
+    });
+    let comments = std::mem::take(&mut n.comments);
+    *n = all_at_once(all.collect(), n.span).with_comments(comments);
 }
 
 impl Parser {
@@ -101,41 +179,6 @@ impl Parser {
         }
     }
 
-    /// `(a, b) = (b, a);` and `std::mem::swap(&mut a, &mut b)` where `a` or `b` is a `&mut`:
-    /// the variables get the targets, and nothing that they stand for changes. All of the values
-    /// come first. `moves` says which of the places are such variables.
-    pub(super) fn all_at_once(&self, all: Vec<(Node, Node, bool)>, span: Span) -> Node {
-        let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
-        let is_taken = |name: &str| {
-            (all.iter()).any(|(p, v, _)| [p, v].iter().any(|n| super::lengths::mentions(n, name)))
-        };
-        let mut end = String::new();
-        while (1..=all.len()).any(|i| is_taken(&format!("next_{i}{end}"))) {
-            end.push('_');
-        }
-        let (mut first, mut then) = (Vec::new(), Vec::new());
-        for (i, (place, value, moves)) in all.into_iter().enumerate() {
-            let name = format!("next_{}{end}", i + 1);
-            let value = if moves {
-                as_places(value, "&mut")
-            } else {
-                value
-            };
-            let unknown = new(Kind::Type, "_", vec![]);
-            first.push(new(Kind::Let, &name, vec![unknown, value]));
-            let value = new(Kind::Var, &name, vec![]);
-            then.push(match place.kind {
-                Kind::Var if moves => new(Kind::Assign, &place.val, vec![as_places(value, "&mut")]),
-                Kind::Var => new(Kind::Assign, &place.val, vec![value]),
-                _ => new(Kind::AssignIndex, "", vec![place, value]),
-            });
-        }
-        first.extend(then);
-        let body = new(Kind::Block, "", first);
-        let arm = new(Kind::Arm, "", vec![new(Kind::Pattern, "_", vec![]), body]);
-        new(Kind::Match, "", vec![new(Kind::Int, "0", vec![]), arm])
-    }
-
     /// The names with a `*` before them in `(*a, *b) = ..`, if that comes next.
     pub(super) fn starred_in_tuple(&self) -> Vec<String> {
         if *self.peek() != T::LParen || self.cursors.is_empty() {
@@ -151,32 +194,78 @@ impl Parser {
         starred.collect()
     }
 
-    /// `(a, b) = (b, a);` as said there, if one of the places is such a variable. `starred`
-    /// are those that have a `*` before them.
-    pub(super) fn tuple_of_targets(
+    /// `(*a, *b) = (*b, *a);` where one of the places is what a `&mut` stands for, which the
+    /// tree cannot say of a tuple. `starred` are the names with a `*` before them. Without one
+    /// the variables themselves get other targets, see `settle`.
+    pub(super) fn tuple_of_places(
         &self,
         starred: &[String],
         target: &Node,
         value: &Node,
         span: Span,
     ) -> R<Option<Node>> {
-        let moves = |n: &Node| {
-            n.kind == Kind::Var && self.cursor(&n.val) == Some("&mut") && !starred.contains(&n.val)
-        };
-        if !target.kids.iter().any(|part| moves(&part.kids[0])) {
+        let is_one = |n: &Node| n.kind == Kind::Var && self.cursor(&n.val) == Some("&mut");
+        let is_there = |n: &Node| is_one(n) && starred.contains(&n.val);
+        if !target.kids.iter().any(|part| is_there(&part.kids[0])) {
             return Ok(None);
         }
         if value.kind != Kind::StructLit || value.kids.len() != target.kids.len() {
-            let msg = "a variable that is a `&mut` gets another place in a statement of its own: `at = &mut place;`";
+            let msg = "what a `&mut` stands for changes in a statement of its own: `*at = value;`";
             return self.err("E0002", msg.to_string());
         }
         let parts = target.kids.iter().zip(&value.kids);
         let all = parts.map(|(place, value)| {
             let place = place.kids[0].clone();
-            let is_moved = moves(&place);
-            (place, value.kids[0].clone(), is_moved)
+            let gets = match (is_one(&place), is_there(&place)) {
+                (_, true) => Gets::There,
+                (true, _) => Gets::Target,
+                _ => Gets::Value,
+            };
+            (place, value.kids[0].clone(), gets)
         });
-        Ok(Some(self.all_at_once(all.collect(), span)))
+        Ok(Some(all_at_once(all.collect(), span)))
+    }
+    /// `let (mut a, mut b) = (&mut x, &mut y);` as one `let` for each, so that they are
+    /// variables like others that stand for places. `None` for anything else.
+    pub(super) fn targets_apart(
+        &mut self,
+        names: &str,
+        value: &Node,
+        span: Span,
+    ) -> Option<Vec<Node>> {
+        let parts = crate::names::parts(names).filter(|_| !crate::names::is_list(names))?;
+        let is_place = |v: &Node| v.kind == Kind::Ref && v.val == "&mut";
+        let values: Vec<&Node> = value.kids.iter().filter_map(|k| k.kids.first()).collect();
+        let is_tuple = value.kind == Kind::StructLit && crate::types::is_tuple(&value.val);
+        let moves = |(part, v): (&&str, &&Node)| part.starts_with("mut ") && is_place(v);
+        let fits = is_tuple
+            && values.len() == parts.len()
+            && parts.iter().zip(&values).any(moves)
+            && parts.iter().all(|p| crate::names::parts(p).is_none());
+        let is_free = |(i, v): (usize, &&Node)| {
+            let before = parts[..i].iter().map(|p| crate::names::variable(p).0);
+            !before
+                .into_iter()
+                .any(|name| super::lengths::mentions(v, name))
+        };
+        if !fits || !values.iter().enumerate().all(is_free) {
+            return None;
+        }
+        let each = parts.iter().zip(values).map(|(part, v)| {
+            let (name, is_mut) = crate::names::variable(part);
+            if is_place(v) {
+                self.lent.push((name.to_string(), None));
+                if is_mut {
+                    self.cursors.push((name.to_string(), "&mut"));
+                }
+            }
+            let kind = if is_mut { Kind::LetMut } else { Kind::Let };
+            let ty = Node::new(Kind::Type, "_", vec![]).at(v.span);
+            Node::new(kind, name, vec![ty, v.clone()]).at(span)
+        });
+        let each = each.collect();
+        self.tails = true;
+        Some(each)
     }
 
     /// `std::mem::swap(&mut a, &mut b)` for two such variables.
@@ -192,9 +281,27 @@ impl Parser {
         };
         let (own, other) = (a.kids.first()?.clone(), b.kids.first()?.clone());
         (is_one(a) && is_one(b)).then(|| {
-            let all = vec![(own.clone(), other.clone(), true), (other, own, true)];
-            self.all_at_once(all, span)
+            let gets = Gets::Target;
+            all_at_once(
+                vec![(own.clone(), other.clone(), gets), (other, own, gets)],
+                span,
+            )
         })
+    }
+
+    /// `std::mem::replace(&mut a, place)` and `std::mem::take(&mut a)` for such a variable give
+    /// its target and leave another, where the functions here change what is there.
+    pub(super) fn not_a_target(&self, function: &str, args: &[Node]) -> R<()> {
+        let is_known = function.ends_with("mem::replace") || function.ends_with("mem::take");
+        let own = args.first().filter(|a| a.kind == Kind::Ref && is_known);
+        let own = own.map(|a| &a.kids[0]).filter(|n| n.kind == Kind::Var);
+        match own.filter(|n| self.cursor(&n.val) == Some("&mut")) {
+            Some(n) => {
+                let msg = format!("`{0}` is a `&mut` and gets another place by an assignment, `{0} = &mut place;`; what stands there now is changed with `{function}({0}, ..)`", n.val);
+                self.err("E0002", msg)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Whether `name` is assigned to in the block that comes next, or lent itself, as

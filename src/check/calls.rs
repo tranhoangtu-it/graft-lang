@@ -906,6 +906,12 @@ impl<'s> Checker<'s> {
         };
         cx.in_scope = callee.full == "std::scope::spawn";
         self.arguments(n, &params, first, &kept, cx);
+        if matches!(
+            &*callee.full,
+            "std::exchange" | "std::replace" | "std::take"
+        ) {
+            self.not_the_reference(n, cx);
+        }
         Self::note_chain(n, ret, cx);
         if !Self::is_of_chains(&callee.full) {
             for a in &args {

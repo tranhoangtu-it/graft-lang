@@ -1,0 +1,4 @@
+0
+0
+b a
+Dir { name: "/", dirs: [Dir { name: "a", dirs: [Dir { name: "b", dirs: [Dir { name: "c*", dirs: [] }] }, Dir { name: "d*", dirs: [] }] }] }

@@ -47,6 +47,10 @@ pub(super) fn settle_blocks(item: &mut Node) {
                 return;
             }
             let cursors = cursors(&item.kids[3]);
+            if cursors.iter().any(|(_, how)| how == "&mut") {
+                let is_one = |name: &str| cursors.iter().any(|(n, how)| n == name && how == "&mut");
+                targets::tuples_of_targets(&mut item.kids[3], &is_one);
+            }
             copy_kept(&mut item.kids[3], &cursors);
             let returns = !gives_nothing(item);
             let tail = if returns { Tail::Return } else { Tail::Nobody };
@@ -109,8 +113,9 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         copies: Vec<&'n str>,
         /// What gets the value of which other variable.
         of: Vec<(&'n str, &'n str)>,
-        /// The names of what a call gave or of something in it.
-        made: Vec<&'n str>,
+        /// The names of what a call gave or of something in it, each with how many of the
+        /// variables above there were by then.
+        made: Vec<(&'n str, usize)>,
     }
     fn named<'n>(value: &'n Node, found: &mut Vec<&'n str>) {
         match value.kind {
@@ -133,20 +138,21 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
             found.of.extend(names.into_iter().map(|of| (name, of)));
         }
         let gives = |at: usize| n.kids.get(at).is_some_and(targets::is_made);
-        match n.kind {
+        let bound: Vec<&str> = match n.kind {
             Kind::Match if gives(0) => {
                 let patterns = n.kids[1..].iter().flat_map(crate::ast::patterns);
                 let bound = patterns.flat_map(crate::ast::binding);
-                (found.made).extend(bound.flat_map(|b| names::all(&b.val)));
+                bound.flat_map(|b| names::all(&b.val)).collect()
             }
             Kind::ForEach if gives(0) => {
                 let (first, second) = names::of_loop(&n.val);
-                found.made.extend(first);
-                found.made.extend(names::all(second));
+                first.into_iter().chain(names::all(second)).collect()
             }
-            Kind::Let | Kind::LetTuple if gives(1) => found.made.extend(names::all(name)),
-            _ => {}
-        }
+            Kind::Let | Kind::LetTuple if gives(1) => names::all(name).collect(),
+            _ => Vec::new(),
+        };
+        let count = found.declared.len();
+        found.made.extend(bound.into_iter().map(|b| (b, count)));
         match n.kind {
             Kind::LetMut if value.is_some_and(|v| habits::is_place(v) || lends(v).is_some()) => {
                 found.declared.push(name);
@@ -173,8 +179,22 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         of,
         made,
     } = found;
-    let gets_made = of.iter().filter(|(_, from)| made.contains(from));
+    // What was there before the variable outlives it.
+    let gets_made = of.iter().filter(|(name, from)| {
+        let at = declared.iter().position(|d| d == name);
+        at.is_some_and(|at| made.iter().any(|(m, count)| m == from && *count > at))
+    });
     copies.extend(gets_made.map(|(name, _)| *name));
+    // Nor can one stand for the place of another that has a copy.
+    let is_copy = |name: &str, copies: &[&str]| {
+        copies.contains(&name) && moved.iter().any(|(m, how)| *m == name && *how == "&")
+    };
+    while let Some((name, _)) = of
+        .iter()
+        .find(|(name, from)| !copies.contains(name) && is_copy(from, &copies))
+    {
+        copies.push(name);
+    }
     moved.retain(|(name, how)| {
         declared.contains(name) && (*how == "&mut" || !copies.contains(name))
     });

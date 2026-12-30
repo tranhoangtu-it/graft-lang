@@ -354,8 +354,8 @@ impl Parser {
         self.tails |= value.kind == Kind::Ref;
         let span = self.span(start, value.span.end);
         if target.kind == Kind::StructLit {
-            if let Some(all) = self.tuple_of_targets(&starred, &target, &value, span)? {
-                self.tails = true;
+            self.tails |= !self.cursors.is_empty();
+            if let Some(all) = self.tuple_of_places(&starred, &target, &value, span)? {
                 return Ok(all);
             }
             let mut kids: Vec<Node> = target.kids.into_iter().flat_map(|part| part.kids).collect();
@@ -519,6 +519,15 @@ impl Parser {
             init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);
         }
         let (_, end) = self.expect(T::Semi)?;
+        if has_parts && ty.val == "_" {
+            if let Some(each) = self.targets_apart(&name, &init, self.span(start, end)) {
+                let mut each = each.into_iter();
+                if let Some(first) = each.next() {
+                    self.after.extend(each);
+                    return Ok(first);
+                }
+            }
+        }
         let kind = match (has_parts, mutable) {
             (true, _) => Kind::LetTuple,
             (_, true) => Kind::LetMut,

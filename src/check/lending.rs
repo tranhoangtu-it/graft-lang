@@ -422,8 +422,16 @@ impl<'s> Checker<'s> {
                 match cx.lookup(name) {
                     // Another place in what it stands for already.
                     _ if name == s.val => {}
-                    Some(var) => into.push(var),
-                    None => made_of(body, name, &mut names, &mut gave),
+                    Some(var) => {
+                        into.push(var);
+                        if cx.cursors.contains(&var) {
+                            assigned_to(body, name, &mut names);
+                        }
+                    }
+                    None => {
+                        made_of(body, name, &mut names, &mut gave);
+                        assigned_to(body, name, &mut names);
+                    }
                 }
             } else if let Some(name) = gave.get(given).copied() {
                 // It is free again, and what it stood for or will stand for is not.
@@ -485,7 +493,8 @@ impl<'s> Checker<'s> {
                     .is_some_and(|(first, also)| *first == v || also.contains(&v))
         };
         let mut from = cx.lent[since..].iter().map(|(v, ..)| *v);
-        let fits = var >= cx.outside && from.all(|v| Self::stems_from(v, &is_known, cx));
+        let fits =
+            var >= cx.outside && from.all(|v| Self::stems_from(v, &is_known, &mut vec![], cx));
         if !fits {
             let msg = format!(
                 "`{0}` can only come to stand for places in what it started with, or in a variable from before the `let` of `{0}`",
@@ -495,12 +504,52 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Whether the variable is one of these, or was made of them.
-    fn stems_from(var: usize, is_known: &dyn Fn(usize) -> bool, cx: &Cx<'_>) -> bool {
-        is_known(var)
-            || cx.origins.get(&var).is_some_and(|from| {
-                !from.is_empty() && from.iter().all(|v| Self::stems_from(*v, is_known, cx))
-            })
+    /// Whether the variable is one of these, or was made of them and comes to nothing else.
+    /// `seen` are those that are being looked at.
+    fn stems_from(
+        var: usize,
+        is_known: &dyn Fn(usize) -> bool,
+        seen: &mut Vec<usize>,
+        cx: &Cx<'_>,
+    ) -> bool {
+        if is_known(var) || seen.contains(&var) {
+            return true;
+        }
+        let Some(from) = cx.origins.get(&var).filter(|from| !from.is_empty()) else {
+            return false;
+        };
+        seen.push(var);
+        let also = cx.held.iter().filter_map(|h| match &h.cursor {
+            Some((of, also)) if *of == var => Some(also),
+            _ => None,
+        });
+        from.iter()
+            .chain(also.flatten())
+            .all(|v| Self::stems_from(*v, is_known, seen, cx))
+    }
+
+    /// Reports `std::mem::swap(&mut a, &mut b)` for a `mut a` that is a `&mut` itself and was
+    /// found in a pattern: Rust would give the variable another target there, and here what is
+    /// in the place would change.
+    pub(super) fn not_the_reference(&mut self, n: &Node, cx: &Cx<'_>) {
+        for a in &n.kids {
+            let var = Some(a).filter(|a| a.kind == Kind::Ref && a.val == "&mut");
+            let var = var.and_then(|a| {
+                cx.lookup(&a.kids[0].val)
+                    .filter(|_| a.kids[0].kind == Kind::Var)
+            });
+            let Some(var) = var.map(|v| &cx.vars[v]) else {
+                continue;
+            };
+            let is_param = cx.f.kids[0].kids.iter().any(|p| p.val == var.name);
+            if var.mutable && !is_param && matches!(var.ty, Some(Ty::Ref(_, true))) {
+                let msg = format!(
+                    "`{0}` stands for a place, and this would change what is there; write `{0}` without `&mut` if that is meant, or give `{0}` another place with `{0} = &mut place;`",
+                    var.name
+                );
+                self.error(cx, "E0403", a, msg, None);
+            }
+        }
     }
 
     /// Whether a type argument can be a place in a call of this function.

@@ -824,6 +824,7 @@ impl Parser {
                     Ok(known) => return Ok(known.at(self.span(s, end))),
                     Err(args) => args,
                 };
+                self.not_a_target(&name, &args)?;
                 if name.rsplit("::").next() == Some("swap") {
                     if let Some(swapped) = self.targets_swapped(&args, self.span(s, end)) {
                         self.tails = true;
