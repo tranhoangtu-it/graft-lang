@@ -16,7 +16,7 @@ use crate::names;
 use crate::template;
 use crate::types::is_tuple;
 
-use super::{changes, habits};
+use super::{changes, habits, targets};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
@@ -99,25 +99,48 @@ fn lends(n: &Node) -> Option<&str> {
 }
 
 /// The variables that stand for one place after the other, and how: `let mut at = &list;`
-/// and later `at = &node.next;`.
+/// and later `at = &node.next;`. One that is only looked at and gets something made on the
+/// spot as well, `text = &text[1..];`, or that changes places with another, has a copy.
 fn cursors(body: &Node) -> Vec<(String, String)> {
-    fn collect<'n>(n: &'n Node, declared: &mut Vec<&'n str>, moved: &mut Vec<(&'n str, &'n str)>) {
+    #[derive(Default)]
+    struct Found<'n> {
+        declared: Vec<&'n str>,
+        moved: Vec<(&'n str, &'n str)>,
+        copies: Vec<&'n str>,
+    }
+    fn collect<'n>(n: &'n Node, found: &mut Found<'n>) {
         let value = n.kids.last();
+        let name = n.val.as_str();
+        if matches!(n.kind, Kind::LetMut | Kind::Assign) && value.is_some_and(targets::is_made) {
+            found.copies.push(name);
+        }
         match n.kind {
             Kind::LetMut if value.is_some_and(|v| habits::is_place(v) || lends(v).is_some()) => {
-                declared.push(&n.val);
+                found.declared.push(name);
                 // Without a `*` before its name it never stands for what is there.
                 let is_one = value.is_some_and(|v| v.kind == Kind::Ref && v.val == "&mut");
-                moved.extend(is_one.then_some((n.val.as_str(), "&mut")));
+                found.moved.extend(is_one.then_some((name, "&mut")));
             }
-            Kind::Assign => moved.extend(value.and_then(lends).map(|how| (n.val.as_str(), how))),
+            Kind::Assign => (found.moved).extend(value.and_then(lends).map(|how| (name, how))),
+            Kind::AssignTuple => found.copies.extend(n.kids.iter().map(|k| k.val.as_str())),
+            // `std::mem::swap(&mut a, &mut b)`
+            Kind::Ref if n.val == "&mut" && n.kids[0].kind == Kind::Var => {
+                found.copies.push(&n.kids[0].val);
+            }
             _ => {}
         }
-        n.kids.iter().for_each(|k| collect(k, declared, moved));
+        n.kids.iter().for_each(|k| collect(k, found));
     }
-    let (mut declared, mut moved) = (Vec::new(), Vec::new());
-    collect(body, &mut declared, &mut moved);
-    moved.retain(|(name, _)| declared.contains(name));
+    let mut found = Found::default();
+    collect(body, &mut found);
+    let Found {
+        declared,
+        mut moved,
+        copies,
+    } = found;
+    moved.retain(|(name, how)| {
+        declared.contains(name) && (*how == "&mut" || !copies.contains(name))
+    });
     let own = |(name, how): (&str, &str)| (name.to_string(), how.to_string());
     moved.into_iter().map(own).collect()
 }
@@ -135,12 +158,8 @@ fn copy_kept(n: &mut Node, cursors: &[(String, String)]) {
     );
     if let Some(value) = gets.then(|| n.kids.pop()).flatten() {
         let is_lent = value.kind == Kind::Ref && value.val == "&";
-        let span = value.span;
         n.kids.push(match how {
-            Some((_, how)) if habits::is_place(&value) => {
-                Node::new(Kind::Ref, how.as_str(), vec![value]).at(span)
-            }
-            Some(_) => value,
+            Some((_, how)) => targets::as_places(value, how),
             None => habits::copied(value),
         });
         // `let mut parts: &[i64] = &list;`

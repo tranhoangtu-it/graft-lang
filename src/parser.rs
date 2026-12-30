@@ -24,6 +24,7 @@ mod sockets;
 mod statics;
 mod stmts;
 mod streams;
+mod targets;
 mod traits;
 mod types;
 
@@ -394,8 +395,10 @@ struct Parser {
     aliases: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
     /// The variables of the current function that stand for a place and can stand for another
-    /// one later: `let mut at = &mut list;`
-    cursors: Vec<String>,
+    /// one later, `let mut at = &mut list;`, and how: `&mut` or `&`.
+    cursors: Vec<(String, &'static str)>,
+    /// The parameters of the function whose head was read last that are `mut x: &T`.
+    retargeted: Vec<targets::Own>,
     /// The functions of the file that return a `&mut`.
     lenders: Vec<String>,
     /// The fields of the structs of the file.
@@ -501,6 +504,7 @@ impl Parser {
             aliases: HashMap::new(),
             traits: HashMap::new(),
             cursors: Vec::new(),
+            retargeted: Vec::new(),
             lenders: Vec::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
