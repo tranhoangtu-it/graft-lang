@@ -312,24 +312,37 @@ fn __show_quoted(out: i64, t: i64) -> i64 {
 // A number in digits of `bits` bits, a negative one as the 64 bits it is made of. `ten` is
 // the digit that stands for 10.
 fn __show_bits(out: i64, n: i64, bits: i64, ten: i64) -> i64 {
-    let end = __heap() + 312;
-    let mut p = end;
-    let mut left = n;
-    loop {
+    // There are up to 64 digits, more than the scratch for the digits of a number holds, so
+    // they are counted first and written where they belong.
+    let mut count = 1;
+    let mut left = n >> bits & (1 << 64 - bits) - 1;
+    while left != 0 {
+        left = left >> bits;
+        count += 1;
+    }
+    let len = __peek(out);
+    let at = if __peek(out - 8) < len + count { __grow(out, count, 1) } else { out };
+    let mut p = at + 8 + len + count;
+    left = n;
+    for _ in 0..count {
         let digit = left & (1 << bits) - 1;
         p -= 1;
         __poke8(p, if digit < 10 { '0' + digit } else { ten - 10 + digit });
+        // Without the copies of the sign that come in from above.
         left = left >> bits & (1 << 64 - bits) - 1;
-        if left == 0 {
-            break;
-        }
     }
-    __add_bytes(out, p, end - p)
+    __poke(at, len + count);
+    at
 }
 
 // A number that is not negative gets its sign.
 fn __show_plus(out: i64, n: i64) -> i64 {
     if n < 0 { out } else { __add_byte(out, '+') }
+}
+
+// The same for a number with a point: what is no number is written without a sign.
+fn __show_plus_of_point(out: i64, x: f64) -> i64 {
+    if x != x { out } else { __show_plus(out, __word(x)) }
 }
 
 // Puts `count` times a character of more than one byte before or after what was written
@@ -378,7 +391,8 @@ fn __pad(s: i64, start: i64, width: i64, side: i64, fill: i64) -> i64 {
         if from < end && (__peek8(from) == '-' || __peek8(from) == '+') {
             from += 1;
         }
-        if from + 1 < end && __peek8(from) == '0' && __peek8(from + 1) >= 'a' {
+        // `0x`, `0o` and `0b` say the base. The `e` of `0e0` starts an exponent.
+        if from + 1 < end && __peek8(from) == '0' && __peek8(from + 1) >= 'a' && __peek8(from + 1) != 'e' {
             from += 2;
         }
     }

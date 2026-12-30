@@ -301,13 +301,16 @@ fn signum(n: i64) -> i64 {
     to_i64(n > 0) - to_i64(n < 0)
 }
 
-fn abs_diff(a: i64, b: i64) -> i64 {
-    if a > b { a - b } else { b - a }
+// How far two numbers are apart, which can be more than an `i64` holds.
+fn abs_diff(a: i64, b: i64) -> u64 {
+    if a > b { to_u64(a - b) } else { to_u64(b - a) }
 }
 
 // The division whose rest is never negative, see `rem_euclid`.
 fn div_euclid(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
-    (n - rem_euclid(n, m)) / m
+    let whole = n / __not_zero(m);
+    // What `/` leaves is negative for a negative `n`, and then it took one too few.
+    if n % m >= 0 { whole } else if m > 0 { whole - 1 } else { whole + 1 }
 }
 
 fn div_ceil(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
@@ -435,6 +438,57 @@ fn wrapping_abs(a: i64) -> i64 {
     if a < 0 { -a } else { a }
 }
 
+fn saturating_abs(a: i64) -> i64 {
+    if a == MIN { MAX } else { abs(a) }
+}
+
+fn saturating_neg(a: i64) -> i64 {
+    if a == MIN { MAX } else { -a }
+}
+
+fn is_positive(a: i64) -> bool {
+    a > 0
+}
+
+fn is_negative(a: i64) -> bool {
+    a < 0
+}
+
+fn overflowing_neg(a: i64) -> (i64, bool) {
+    (-a, a == MIN)
+}
+
+fn overflowing_pow(base: i64, exponent: i64) -> (i64, bool) {
+    (wrapping_pow(base, exponent), checked_pow(base, exponent).is_none())
+}
+
+// The least number divided by -1 is itself again.
+fn wrapping_div(a: i64, b: i64, __line: i64, __site: i64) -> i64 {
+    if b == -1 { -a } else { a / __not_zero(b) }
+}
+
+fn wrapping_rem(a: i64, b: i64, __line: i64, __site: i64) -> i64 {
+    if b == -1 { 0 } else { a % __not_zero(b) }
+}
+
+// A shift by as many bits as the number has, or by more, is none.
+fn checked_shl(a: i64, n: i64) -> option<i64> {
+    if n < 0 || n > 63 { none } else { some(a << n) }
+}
+
+fn checked_shr(a: i64, n: i64) -> option<i64> {
+    if n < 0 || n > 63 { none } else { some(a >> n) }
+}
+
+// How many bits are 1 above the highest that is 0, and below the lowest.
+fn leading_ones(n: i64) -> i64 {
+    leading_zeros(!n)
+}
+
+fn trailing_ones(n: i64) -> i64 {
+    trailing_zeros(!n)
+}
+
 fn saturating_pow(base: i64, exponent: i64) -> i64 {
     match checked_pow(base, exponent) {
         some(power) => power,
@@ -442,15 +496,25 @@ fn saturating_pow(base: i64, exponent: i64) -> i64 {
     }
 }
 
+// By squares, so that an exponent of any size takes 64 steps at most. A square is only worked
+// out when it is still needed, and then one that does not fit means that the power does not.
 fn checked_pow(base: i64, exponent: i64) -> option<i64> {
     let mut out = 1;
-    for _ in 0..exponent {
-        match checked_mul(out, base) {
-            some(next) => { out = next; }
-            none => { return none; }
+    let mut square = base;
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            let some(next) = checked_mul(out, square) else {
+                return none;
+            };
+            out = next;
         }
-        if out == 0 || out == 1 && base == 1 {
-            break;
+        left = left >> 1;
+        if left > 0 {
+            let some(next) = checked_mul(square, square) else {
+                return none;
+            };
+            square = next;
         }
     }
     some(out)
@@ -524,9 +588,11 @@ fn is_power_of_two(n: i64) -> bool {
     n > 0 && n & (n - 1) == 0
 }
 
+// Above 2^62 there is no power of two that an `i64` holds, and the answer starts over from
+// the least number like any other that grows too large.
 fn next_power_of_two(n: i64) -> i64 {
     let mut out = 1;
-    while out < n {
+    while out < n && out > 0 {
         out = out << 1;
     }
     out

@@ -192,7 +192,7 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
         (Val::Int(i), _, Some(_)) => text = format!("{prefix}{}", base(i)).into_bytes(),
         _ => v.show(&mut text, spec.quoted),
     }
-    if spec.plus && text.first() != Some(&b'-') {
+    if spec.plus && text.first() != Some(&b'-') && text != b"NaN" {
         text.insert(0, b'+');
     }
     let count = text.iter().filter(|b| *b & 0xC0 != 0x80).count();

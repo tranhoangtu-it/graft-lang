@@ -253,7 +253,11 @@ impl<'a> Lowerer<'a> {
                     word.clone()
                 }
             };
-            out = self.runtime("__show_plus", vec![out, sign]);
+            let how = match ty.has_point() {
+                true => "__show_plus_of_point",
+                false => "__show_plus",
+            };
+            out = self.runtime(how, vec![out, sign]);
         }
         if let Some(base) = spec.base.filter(|_| spec.prefix) {
             out = self.runtime("__add", vec![out, Expr::Text(base.prefix().to_string())]);
