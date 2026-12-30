@@ -95,7 +95,7 @@ const STEPS: [(&str, Goes, Goes); 31] = [
 ];
 
 /// Where values come from, without a step.
-const SOURCES: [(&str, Goes); 12] = [
+const SOURCES: [(&str, Goes); 14] = [
     (FROM, Counted),
     (
         "w.iter().map(|x| say(*x)).zip(v.iter().map(|x| say(*x))).map(|(a, b)| a * 10 + b)",
@@ -114,11 +114,33 @@ const SOURCES: [(&str, Goes); 12] = [
     ),
     ("std::iter::once(5i64).map(|x| say(x))", Counted),
     ("v.windows(2).map(|p| say(p[0] - p[1]))", Counted),
+    ("(1i64..9)", Both),
+    ("(1i64..9).step_by(3)", Forward),
 ];
+
+/// The first and the last value in turns.
+const BOTH_ENDS: &str = "println!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.next_back());\nprintln!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.next_back());";
 
 /// Questions to a chain with the name `it`, and how it has to go for them. None of them goes on
 /// after a `None`, of which Rust says nothing for some of the steps.
-const ASKED: [(&str, Goes); 8] = [
+const ASKED: [(&str, Goes); 12] = [
+    // The two sides of a `zip` that is folded: nobody asks behind the shorter one.
+    (
+        "println!(\"{:?}\", it.by_ref().zip(w.iter().copied()).collect::<Vec<_>>());\nprintln!(\"{:?}\", it.next());",
+        Forward,
+    ),
+    (
+        "println!(\"{:?}\", w.iter().take(1).zip(it.by_ref()).last());\nprintln!(\"{:?}\", it.next());",
+        Forward,
+    ),
+    (
+        "for (a, b) in it.by_ref().zip(w.iter().take(1)) { println!(\"{a} {b}\"); }\nprintln!(\"{:?}\", it.next());",
+        Forward,
+    ),
+    (
+        "println!(\"{:?}\", it.position(|x| say(x) > 1));\nlet rest: Vec<_> = it.collect();\nprintln!(\"{rest:?}\");",
+        Forward,
+    ),
     (
         "while let Some(x) = it.next() { println!(\"{x}\"); }",
         Forward,
@@ -135,10 +157,7 @@ const ASKED: [(&str, Goes); 8] = [
         "while let Some(x) = it.next_back() { println!(\"{x}\"); }",
         Both,
     ),
-    (
-        "println!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.next_back());\nprintln!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.next_back());",
-        Both,
-    ),
+    (BOTH_ENDS, Both),
     (
         "println!(\"{:?}\", it.next_back());\nprintln!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.next_back());",
         Both,
@@ -301,7 +320,7 @@ pub fn pairs_of_steps() -> Vec<Tabled> {
             let chain = format!("{FROM}{}{}", first.0, second.0);
             out.push(ended(&chain, ".take(3).collect::<Vec<_>>()"));
             if after(goes, second) >= Both {
-                let body = format!("let mut it = {chain};\n{}", ASKED[4].0);
+                let body = format!("let mut it = {chain};\n{}", BOTH_ENDS);
                 out.push(tabled(format!("{chain}: both ends"), &body));
             }
         }

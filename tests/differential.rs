@@ -413,7 +413,7 @@ fn chains_are_interpreted_as_rustc_runs_them() {
 
 #[test]
 fn kept_chains_are_interpreted_as_rustc_runs_them() {
-    random_chains_are_interpreted_right(Use::Kept, 30);
+    random_chains_are_interpreted_right(Use::Kept, 40);
 }
 
 fn table_is_interpreted_right(what: &'static str, table: fn() -> Vec<chain_table::Tabled>) {

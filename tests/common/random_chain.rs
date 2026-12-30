@@ -2,9 +2,8 @@
 //! closures divide, index, print, count, write down what they saw, change a variable or read what
 //! another one changed, so a value made too early, too often or in another order can be seen.
 //!
-//! The generator keeps to what Rust promises. It leaves out how often `zip` asks a first side that
-//! does something when the second one ends before it, and whether `zip` asks once more behind the
-//! last value, which can be seen behind `step_by` and `skip`: both depend on what comes after it.
+//! The generator leaves out how often `zip` asks a first side that does something when the second
+//! one ends before it: Rust promises nothing there. What it does is in `chain_table.rs`.
 #![allow(dead_code)]
 
 use super::random_program::Rng;
@@ -19,7 +18,7 @@ pub const DIRECT_CHAINS: bool = false;
 /// switch this on, such a chain has to be asked value by value as well, or refused.
 pub const KEPT_CHAINS: bool = false;
 
-/// Whether the ends are written that the parser reads as something else today. The interpreter
+/// Whether the forms are written that the parser reads as something else today. The interpreter
 /// is given the tree the parser makes, so it goes wrong together with the compiled program, and
 /// only `rustc` tells. To switch this on, the tree has to say what Rust does for:
 /// - `collect::<Option<Vec<_>>>()` and `sum` of such values behind steps that are taken for
@@ -27,6 +26,13 @@ pub const KEPT_CHAINS: bool = false;
 ///   `.to_vec().all_some()`, which asks for every value, and Rust for none after the first `None`.
 /// - `max`, `min` and their kin of a chain in a variable. `let m = it.map(f).max();` becomes the
 ///   value itself, and in Rust it is an `Option`.
+/// - `.collect::<Vec<_>>()` in the middle, where only the second side of a `chain` before it has a
+///   function: `(3..4).chain(w.iter().map(f)).collect::<Vec<_>>().into_iter().next()`. It is left
+///   out, and `f` is not called.
+/// - `let mut it = ...collect::<Vec<_>>().into_iter();` behind steps that are taken for endless.
+///   It becomes a list, from which `it.position(..)`, `any`, `find` and `nth` take nothing away.
+/// - `.collect::<Vec<_>>().len()`. It becomes the `len` of the chain, which calls no function.
+/// - `[1, 2, 3].map(f)`, which Rust works out at once. It becomes a step of the chain.
 pub const ENDS_ARE_READ_RIGHT: bool = false;
 
 /// What a program does with its chains.
@@ -365,7 +371,16 @@ impl Gen {
                 let text = "v.clone().into_iter()".to_string();
                 (text, Item::Number(false), true, true)
             }
-            58..=62 => (format!("[{list}].iter()"), Item::Number(true), true, true),
+            58..=60 => (format!("[{list}].iter()"), Item::Number(true), true, true),
+            61..=62 => {
+                let step = if self.ends_are_right {
+                    ".map(|x| say(x))"
+                } else {
+                    ""
+                };
+                let text = format!("[{list}]{step}.into_iter()");
+                (text, Item::Number(false), true, true)
+            }
             63..=67 => {
                 let text = "v.windows(2).map(|p| p[0] - p[1])".to_string();
                 (text, Item::Number(false), true, true)
@@ -486,7 +501,7 @@ impl Gen {
                 chain.text += &format!(".cycle().take({})", k * 2);
                 (chain.back, chain.sized) = (false, false);
             }
-            98..=99 if !chain.endless => {
+            98..=99 if !chain.endless && (self.ends_are_right || !is_only_beside(&chain.text)) => {
                 chain.text += ".collect::<Vec<_>>().into_iter()";
                 (chain.back, chain.sized, chain.plain) = (true, true, true);
                 chain.copies = true;
@@ -803,6 +818,8 @@ impl Gen {
             60..=62 if chain.back => ".next_back()".to_string(),
             63..=69 => format!(".take({k}).collect::<Vec<_>>()"),
             70..=74 => ".collect::<Vec<_>>()".to_string(),
+            75 if self.ends_are_right => ".collect::<Vec<_>>().len()".to_string(),
+            76 if chain.sized => ".len()".to_string(),
             75..=77 => ".count()".to_string(),
             78..=79 => ".last()".to_string(),
             80..=81 => format!(".{}()", self.rng.pick(&["min", "max"])),
@@ -942,12 +959,20 @@ impl Gen {
     fn asked_by_name(&mut self, chain: Chain) -> String {
         let it = self.fresh("it");
         let mut lines = vec![format!("let mut {it} = {};", chain.text)];
+        let is_list = !self.ends_are_right && is_taken_for_a_list(&chain);
         for _ in 0..1 + self.rng.below(4) {
             let mut same = chain.clone();
             let k = self.rng.below(4);
             let question = match self.rng.below(100) {
                 0..=39 => ".next()".to_string(),
-                40..=54 => format!(".by_ref().take({k}).collect::<Vec<_>>()"),
+                40..=49 => format!(".by_ref().take({k}).collect::<Vec<_>>()"),
+                50..=52 => ".by_ref().zip(w.iter().copied()).collect::<Vec<_>>()".to_string(),
+                53..=54 => {
+                    let pairs = format!("w.iter().zip({it}.by_ref()).last()");
+                    lines.push(format!("println!(\"{{:?}}\", {pairs});"));
+                    continue;
+                }
+                55..=64 | 85..=94 if is_list => ".next()".to_string(),
                 55..=64 => format!(".nth({k})"),
                 65..=84 => {
                     lines.push(self.between());
@@ -1021,6 +1046,32 @@ impl Gen {
 
 /// Whether the parser takes a chain for one without an end, or cannot tell.
 fn seems_endless(chain: &Chain) -> bool {
+    !chain.in_sight || has_endless_step(&chain.text)
+}
+
+fn has_endless_step(text: &str) -> bool {
     let signs = ["..)", "successors", ".scan(", ".inspect(", ".cycle()"];
-    !chain.in_sight || signs.iter().any(|sign| chain.text.contains(sign))
+    signs.iter().any(|sign| text.contains(sign))
+}
+
+/// Whether a chain is a list that was collected from one that is taken for endless.
+fn is_taken_for_a_list(chain: &Chain) -> bool {
+    let collected = chain.text.strip_suffix(".collect::<Vec<_>>().into_iter()");
+    collected.is_some_and(has_endless_step)
+}
+
+/// Whether the chain itself has no closure, and what it is joined with has one.
+fn is_only_beside(text: &str) -> bool {
+    let mut open = 0;
+    let mut is_beside = false;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' => open -= 1,
+            '|' if open == 1 => return false,
+            '|' => is_beside = true,
+            _ => {}
+        }
+    }
+    is_beside
 }

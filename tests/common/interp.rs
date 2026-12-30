@@ -625,6 +625,13 @@ impl<'a> Machine<'a> {
                     "" | "_" => self.kept_value(&s.kids[1])?,
                     _ => self.eval(&s.kids[1])?,
                 };
+                let v = match v {
+                    // One that can change is asked for its numbers, which are gone then.
+                    Val::Range(..) if s.kind == Kind::LetMut && self.keeps_chains => {
+                        Source::of(v).value()
+                    }
+                    v => v,
+                };
                 self.not_too_large(&v)?;
                 let place = self.new_place(v);
                 self.bind(&s.val, place, s)?;
