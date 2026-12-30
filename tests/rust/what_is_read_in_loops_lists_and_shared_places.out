@@ -1,0 +1,49 @@
+Some(2)
+[(0, 1), (1, 0), (2, 2)]
+[4, 2] [1]
+5 1
+2 [1, 0, 2]
+0 [1, 0, 2]
+Some(2)
+[1, 2]
+Some(7)
+2 true
+{"a": [3]}
+1
+[1, 2]
+1
+1
+1
+2
+1
+false
+true
+true
+[2, 3]
+0 1 2
+5
+1.100000023841858
+3 6.6
+0
+700
+3
+4
+Err(ParseIntError { kind: PosOverflow })
+[1]
+true
+Err(ParseIntError { kind: InvalidDigit })
+263
+1
+None
+4
+Some(4)
+4
+4
+4
+[1, 4]
+4
+4
+4
+-4 4
+4 é
+4
