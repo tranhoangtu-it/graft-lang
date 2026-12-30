@@ -134,7 +134,7 @@ pub(super) fn unstarred(mut n: Node) -> Node {
 }
 
 /// Whether a function has to do with values that lead to others.
-fn has_handles(n: &Node) -> bool {
+pub(super) fn has_handles(n: &Node) -> bool {
     let is_handle = |t: Ty| t.any(&mut |t| t.behind().is_some());
     let is_stream = |n: &Node| matches!(n.val.trim_start_matches("std::"), "stdin" | "stdout");
     match n.kind {

@@ -215,7 +215,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `base[from..to]`: what is in there, the list or the string, and the ends.
-    fn ends_of(&mut self, n: &'a Node) -> R<(Spot, Vec<Expr>)> {
+    pub(super) fn ends_of(&mut self, n: &'a Node) -> R<(Spot, Vec<Expr>)> {
         let base = self.spot(&n.kids[0])?;
         let range = &n.kids[1];
         let mut words = [base.place.word(0)];

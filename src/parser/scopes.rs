@@ -228,7 +228,7 @@ fn start_of_arm(toks: &[Token], arrow: usize) -> usize {
 
 /// What stands between a name and its number while the names of a body are told apart. No name
 /// in a program can have one.
-const APART: char = '\'';
+pub(super) const APART: char = '\'';
 
 /// The names in scope, each with what the variable is called for the time being.
 type Scope = Vec<(String, String)>;

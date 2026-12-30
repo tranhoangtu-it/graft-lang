@@ -61,6 +61,7 @@ pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
+pub(crate) use lending::OF_PARTS;
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
