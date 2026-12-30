@@ -356,6 +356,15 @@ impl Whole {
         }
     }
 
+    /// The module of the library with the functions of the kind. A length has none of its own:
+    /// what would leave its range is asked of a number without a sign, as in Rust.
+    pub fn module(self) -> &'static str {
+        match self {
+            Whole::Len => "u64",
+            kind => kind.name(),
+        }
+    }
+
     pub fn of_name(name: &str) -> Option<Whole> {
         Whole::ALL.into_iter().find(|w| w.name() == name)
     }

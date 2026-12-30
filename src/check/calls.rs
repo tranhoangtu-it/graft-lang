@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -60,7 +60,7 @@ pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
         Ty::String => "string",
         Ty::I64 => "i64",
-        Ty::Int(kind) => kind.name(),
+        Ty::Int(kind) => kind.module(),
         Ty::F64 => "f64",
         Ty::F32 => "f32",
         Ty::Char => "char",
@@ -68,6 +68,21 @@ pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
         _ => return None,
     })
+}
+
+/// Whether a function of whole numbers says what happens where the result would leave the range
+/// of the kind. Of a length these are the ones of a number without a sign; every other
+/// function takes it as the `i64` that it is for the operators.
+fn leaves_range(name: &str) -> bool {
+    const FIRST: [&str; 5] = ["checked_", "saturating_", "wrapping_", "overflowing_", "rotate_"];
+    FIRST.iter().any(|first| name.starts_with(first))
+        || matches!(name, "abs_diff" | "reverse_bits" | "swap_bytes")
+}
+
+/// Whether the result of such a function starts over from the other end, so that it shows
+/// as the `u64` it is. What stops, or is `none`, stays a length.
+fn starts_over(name: &str) -> bool {
+    !["checked_", "saturating_"].iter().any(|first| name.starts_with(first)) && name != "abs_diff"
 }
 
 /// Where to look for a function that the module of a type does not have: any collection
@@ -407,7 +422,16 @@ impl<'s> Checker<'s> {
         if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
             return None;
         }
-        self.call_function(n, name, callee, first, want, cx)
+        let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
+        let stays = of_length && callee.full.starts_with("std::u64::") && !starts_over(name);
+        let made = self.call_function(n, name, callee, first, want, cx)?;
+        if !stays {
+            return Some(made);
+        }
+        // Asked of a number without a sign, the answer is a length again.
+        let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
+        cx.note(n, made);
+        Some(made)
     }
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
@@ -478,7 +502,10 @@ impl<'s> Checker<'s> {
             Ty::Named(ty, _) if sigs.is_library_type(ty) => Some(ty),
             _ => None,
         });
-        let receiver = got.and_then(receiver_module).or(of_library);
+        let receiver = match got {
+            Some(LEN) if !leaves_range(name) => Some("i64"),
+            _ => got.and_then(receiver_module).or(of_library),
+        };
         let special = match is_chain {
             true => of_chains.clone(),
             false => receiver.map(in_library),

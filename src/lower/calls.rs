@@ -660,7 +660,7 @@ impl<'a> Lowerer<'a> {
                     Ty::Named(_, [Ty::Char, _]) => "std::string::try_char",
                     Ty::Named(_, [Ty::String, _]) => "std::string::try_string",
                     Ty::Named(_, [Ty::Int(kind), _]) => {
-                        crate::types::intern(&format!("std::{}::parsed", kind.name()))
+                        crate::types::intern(&format!("std::{}::parsed", kind.module()))
                     }
                     Ty::Named(_, [U128, _]) => "std::u128::parsed",
                     Ty::Named(_, [I128, _]) => "std::i128::parsed",
@@ -681,6 +681,7 @@ impl<'a> Lowerer<'a> {
                 }
                 let function = match ty {
                     Ty::Named(_, [Ty::Named(name, _), _]) => format!("{name}::try_from"),
+                    Ty::Named(_, [Ty::Int(kind), _]) => format!("std::{}::try_from", kind.module()),
                     Ty::Named(_, [to, _]) => format!("std::{}::try_from", to.name()),
                     _ => return internal("no type to try"),
                 };
