@@ -153,13 +153,16 @@ pub(super) fn has_star(n: &Node) -> bool {
 /// Leaves out the stars of a function in which none makes a difference.
 pub(super) fn settle_stars(function: &mut Node) {
     fn without(n: &mut Node) {
+        // Without a star before it the variable stands for one place after the other, and this
+        // changes what is there.
+        let has_star = n.kind == Kind::AssignIndex && is_star(&n.kids[0]);
         if is_star(n) {
             let inner = std::mem::replace(n, Node::new(Kind::Block, "", vec![]));
             *n = unstarred(inner);
         }
         n.kids.iter_mut().for_each(without);
         // `*count += 1;` is an assignment to the variable then.
-        if n.kind == Kind::AssignIndex && n.kids[0].kind == Kind::Var {
+        if has_star && n.kids[0].kind == Kind::Var {
             let span = n.span;
             let value = n.kids.pop();
             let target = n.kids.pop();
@@ -396,13 +399,17 @@ impl Parser {
     /// nothing for the star to say.
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
         self.bump()?;
+        let is_first = *self.peek() != T::Star;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // What a function lends is another name for a place; this is what is there.
         if self.gives_place(&operand) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
-        if !self.keeps_stars || !matches!(operand.kind, Kind::Var | Kind::Call) {
+        // So is a variable that stands for one place after the other.
+        let is_cursor =
+            is_first && operand.kind == Kind::Var && self.cursor(&operand.val).is_some();
+        if !self.keeps_stars || is_cursor || !matches!(operand.kind, Kind::Var | Kind::Call) {
             return Ok(operand);
         }
         Ok(Node::new(Kind::Unary, "*", vec![operand]).at(span))
