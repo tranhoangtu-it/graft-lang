@@ -1133,7 +1133,35 @@ pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
 pub(super) fn has_function(n: &Node) -> bool {
     n.kind == Kind::Call
         && n.val.starts_with('.')
-        && (n.kids[1..].iter().any(|k| k.kind == Kind::Lambda) || has_function(&n.kids[0]))
+        && (n.kids[1..].iter().any(|k| k.kind == Kind::Lambda)
+            || calls_each(&n.val) && n.kids.len() == 2 && n.kids[1].kind != Kind::Int
+            || has_function(&n.kids[0]))
+}
+
+/// Whether what is given to a function is one that is called for each value: it can be there by
+/// its name, as in `list.map(double)`.
+fn calls_each(function: &str) -> bool {
+    let known = [
+        ".map",
+        ".filter",
+        ".filter_map",
+        ".flat_map",
+        ".take_while",
+        ".skip_while",
+        ".map_while",
+        ".inspect",
+    ];
+    known.contains(&function)
+}
+
+/// The value that a lambda with this body gives, unless there are several.
+pub(super) fn last_value(body: &mut Node) -> Option<&mut Node> {
+    let last = body.kids.last_mut()?;
+    match last.kind {
+        Kind::Return | Kind::ExprStmt => last.kids.first_mut(),
+        _ => Some(last),
+    }
+    .filter(|v| v.kind == Kind::Call)
 }
 
 /// Whether the last call makes a list of a text, which no type of a program would do under

@@ -32,6 +32,7 @@ mod lines;
 mod list_patterns;
 mod matches;
 mod names;
+mod nested;
 mod objects;
 mod once;
 mod show;
@@ -56,7 +57,6 @@ use crate::types::Ty;
 
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
-pub(crate) use lazy::acting;
 pub(crate) use objects::Word;
 use values::Place;
 
@@ -338,6 +338,8 @@ struct Lowerer<'a> {
     /// Whether the program can get other code while it runs, see `doors.rs`.
     is_hot: bool,
     doors: Vec<Door>,
+    /// The calls of `zip`, by their addresses, that look how long their sides are.
+    counting: Vec<usize>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -378,6 +380,7 @@ impl<'a> Lowerer<'a> {
             knows_threads: false,
             is_hot: false,
             doors: Vec::new(),
+            counting: Vec::new(),
         }
     }
 

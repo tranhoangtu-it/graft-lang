@@ -525,12 +525,6 @@ impl Parser {
             }
         }
         if name == "collect" && matches!(&*n.val, ".all_ok" | ".all_some") {
-            let list = n.kids.swap_remove(0);
-            let list = match habits::is_lazy(&list, self.beside.next) {
-                true => habits::call(".to_vec", vec![list]),
-                false => list,
-            };
-            n.kids.push(list);
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
@@ -538,10 +532,13 @@ impl Parser {
         let goes_through = match self.peek() {
             T::LBrace => true,
             T::Dot => matches!(self.peek2(), T::Ident(w)
-                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
+                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get" | "len" | "is_sorted" | "cmp" | "partial_cmp")),
             _ => false,
         };
         let is_done = goes_through && habits::has_function(&n);
+        if is_list && !is_done && habits::has_function(&n) {
+            self.collected = n.span.end;
+        }
         let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
@@ -752,6 +749,13 @@ impl Parser {
         };
         self.returned = returned;
         self.lambdas -= 1;
+        // A chain that is given away as it is would not have been gone through in Rust.
+        if let Some(value) = habits::last_value(&mut body).filter(|v| v.span.end == self.collected)
+        {
+            let list = std::mem::replace(value, Node::new(Kind::Block, "", vec![]));
+            let span = list.span;
+            *value = Node::new(Kind::Call, ".to_vec", vec![list]).at(span);
+        }
         body.val = gives;
         let end = body.span.end;
         kids.push(body);

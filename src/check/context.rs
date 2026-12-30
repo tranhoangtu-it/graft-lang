@@ -145,7 +145,7 @@ pub(super) struct Access {
     pub(super) path: String,
     pub(super) write: bool,
     /// The loop or the arm that takes the variable apart.
-    taker: Option<usize>,
+    pub(super) taker: Option<usize>,
 }
 
 /// Whether one field path lies on the way to the other, or they are the same.
@@ -460,7 +460,10 @@ pub(super) struct Cx<'a> {
     /// call does.
     pub(super) chains: HashMap<usize, Vec<Used>>,
     /// A lambda of the function does something besides giving a value.
-    pub(super) has_acting: bool,
+    pub(super) calls_for_each: bool,
+    /// The loops over a call, by the addresses of their nodes, that change a variable which
+    /// stands in the call.
+    pub(super) changing_loops: Vec<(usize, String)>,
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
@@ -559,7 +562,8 @@ impl<'a> Cx<'a> {
             lent: Vec::new(),
             lent_to_call: Vec::new(),
             chains: HashMap::new(),
-            has_acting: false,
+            calls_for_each: false,
+            changing_loops: Vec::new(),
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,

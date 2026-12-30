@@ -956,7 +956,8 @@ impl<'s> Checker<'s> {
         }
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             // Up to the first that is missing or went wrong.
-            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            let elem = first.as_ref().map(|l| cx.resolve(l.ty));
+            let elem = elem.and_then(|ty| self.values_of(ty));
             let kind = match elem.map(|e| cx.resolve(e)) {
                 Some(Ty::Named("option", _)) => Some("some"),
                 Some(Ty::Named("result", _)) => Some("ok"),
@@ -978,6 +979,7 @@ impl<'s> Checker<'s> {
             cx.called = Some(callee.full.clone());
         }
         cx.is_of_library = callee.full.split("::").next() == Some(crate::defs::LIBRARY);
+        cx.calls_for_each |= super::turns::is_step(&callee.full);
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);

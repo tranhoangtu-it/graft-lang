@@ -31,6 +31,7 @@ mod short_floats;
 mod special;
 mod stmts;
 mod threads;
+mod turns;
 mod types;
 mod unkinded;
 mod variants;
@@ -65,6 +66,7 @@ pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
+pub(crate) use turns::{come_in_turn, counted, counting, in_turn, is_loud, nested, shows};
 pub(crate) use wide::number;
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
@@ -631,7 +633,7 @@ impl<'s> Checker<'s> {
         if self.diags.len() == before {
             self.check_generator(f, &cx);
             self.chains_in_place(f, &cx);
-            if cx.has_acting {
+            if cx.calls_for_each {
                 self.chains_in_order(f, &cx);
             }
         }

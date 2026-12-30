@@ -159,3 +159,4 @@ std::u32::checked_rem divides by b
 std::string::from_utf8_lossy calls std::i64::to_char
 std::string::from_utf8_lossy calls std::string::push_char
 std::string::write_formatted_line calls std::string::push_char
+std::vec::rfind takes [i]

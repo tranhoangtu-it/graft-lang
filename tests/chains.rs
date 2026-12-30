@@ -133,19 +133,109 @@ fn a_chain_whose_functions_show_their_order_keeps_it_or_is_refused() {
     let show = "fn show(x: i32) -> i32 uses io { println!(\"{x}\"); x }\n";
     let main = |body: &str| format!("{show}fn main() uses io {{ let v = vec![5, 3, 8]; {body} }}");
     for wrong in [
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).rev().collect::<Vec<_>>());",
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).max_by_key(|x| show(*x)));",
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).reduce(|a, b| show(a + b)));",
-        "println!(\"{:?}\", v.iter().filter(|x| show(**x) > 3).next_back());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).cycle().take(4).collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| 10 / x).cycle().next());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).step_by(2).rev().collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).zip(v.iter()).rev().next());",
+        "println!(\"{:?}\", v.iter().map(|x| 10 / x).cmp(v.iter().map(|x| *x)));",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).skip(1).len());",
+        "for (a, b) in v.iter().map(|x| show(*x)).zip([1, 2]) { println!(\"{a} {b}\"); }",
+        "for x in v.iter().flat_map(|x| { for i in 0..*x { show(i); } v.iter().map(|y| show(*y)) }) { println!(\"{x}\"); }",
     ] {
         assert_eq!(diag_codes(&main(wrong)), ["E0408"], "{wrong}");
     }
     for fine in [
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).rev().collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).max_by_key(|x| show(*x)));",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).reduce(|a, b| show(a + b)));",
+        "println!(\"{:?}\", v.iter().filter(|x| show(**x) > 3).next_back());",
+        "println!(\"{:?}\", v.iter().map(|x| *x + 1).cycle().take(4).collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| *x + 1).step_by(2).rev().collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).collect::<Vec<_>>().cmp(&v));",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).fold(Vec::new(), |mut all, x| { all.push(x); all }).len());",
         "println!(\"{:?}\", v.iter().map(|x| *x + 1).rev().max_by_key(|x| show(*x)));",
         "println!(\"{:?}\", v.iter().rev().map(|x| show(*x)).max_by_key(|x| *x));",
         "println!(\"{:?}\", v.iter().map(|x| show(*x)).collect::<Vec<_>>().iter().rev().max());",
         "let all: Vec<i32> = v.iter().map(|x| show(*x)).collect(); println!(\"{:?}\", all.iter().rev().max_by_key(|x| show(**x)));",
     ] {
         assert_eq!(diag_codes(&main(fine)), Vec::<String>::new(), "{fine}");
+    }
+}
+
+/// What a chain makes on the way is freed, whether somebody asks for it or not, also where the
+/// loop of a function of the library or the chains that a function gives are put in.
+#[test]
+fn chains_that_come_one_by_one_free_what_they_make() {
+    let src = r#"
+fn new(i: i64) -> vec<string> {
+    (0..5).map(|k| "name {}".format(i + k))
+}
+
+fn loud(s: &string) -> string uses io {
+    if s.len() > 90 { print(s); }
+    s + "!"
+}
+
+fn work() -> i64 uses io {
+    let words = ["a" + "b", "c" + "d", "e" + "f"];
+    let mut sum = 0;
+    sum += new(1).map(|s| loud(s)).flat_map(|s| words.map(|w| loud(s + w))).take(4).to_vec().len();
+    sum += words.flat_map(|s| new(2).filter(|w| loud(w).len() > 3).map(|w| loud(s + w))).find(|s| s.ends_with("4!")).unwrap().len();
+    sum += words.flat_map(|s| { let own = new(3); let k = loud(s); own.map(|w| loud(w + k)) }).skip(6).first().unwrap().len();
+    for x in new(4).flat_map(|s| words.map(|w| loud(s + w)).rev()) { if x.len() > 200 { break; } if x.ends_with("cd!") { sum += 1; } if x.starts_with("name 6") { break; } }
+    sum += new(5).map(|s| loud(s)).rev().map(|s| loud(s)).take(2).join("").len();
+    sum += new(6).map(|s| loud(s)).max_by_key(|s| loud(s)).unwrap().len();
+    sum += new(6).map(|s| loud(s)).least_by_key(|s| loud(s)).unwrap().len();
+    sum += new(7).map(|s| loud(s)).try_fold("", |all, s| if s.ends_with("9!") { none } else { some(all + loud(s)) }).unwrap_or("none!").len();
+    sum += new(7).map(|s| loud(s)).try_fold("", |all, s| if s.len() > 40 { none } else { some(all + loud(s)) }).unwrap_or("none!").len();
+    sum += new(8).map(|s| loud(s)).reduce(|a, b| loud(a + b)).unwrap().len();
+    let (a, b) = new(9).map(|s| loud(s)).partition(|s| loud(s).ends_with("1!!"));
+    sum += a.len() * 100 + b.len();
+    sum += new(1).map(|s| loud(s)).map(|s| if s.ends_with("3!") { none } else { some(loud(s)) }).flatten().take(3).join("").len();
+    let all: option<vec<string>> = new(1).map(|s| loud(s)).map(|s| if s.ends_with("3!") { none } else { some(loud(s)) }).all_some();
+    sum += to_i64(all.is_none());
+    let all: result<vec<string>, string> = new(1).map(|s| loud(s)).map(|s| if s.ends_with("3!") { err(loud(s)) } else { ok(loud(s)) }).all_ok();
+    sum += all.unwrap_err().len();
+    sum += new(2).map(|s| loud(s)).zip(words.map(|s| loud(s))).map(|(a, b)| loud(a + b)).to_vec().len();
+    sum += new(2).map(|s| loud(s)).enumerate().rev().take(2).map(|(i, s)| i + loud(s).len()).sum();
+    sum += to_i64(new(2).map(|s| loud(s)).map(|s| loud(s)).is_sorted());
+    sum += new(2).map(|s| loud(s)).map(|s| loud(s)).greatest().unwrap().len();
+    sum += new(3).filter(|s| loud(s).len() > 2).chain(words).filter(|s| loud(s).len() < 5).nth(1).unwrap().len();
+    sum += new(3).filter(|s| loud(s).len() > 2).rfind(|s| loud(s).ends_with("5!")).unwrap().len();
+    sum
+}
+
+fn main() uses io {
+    let first = work();
+    let before = heap_live();
+    for _ in 0..3 { assert_eq(work(), first); }
+    print(heap_live() - before, first);
+}
+"#;
+    for release in [false, true] {
+        let ran = run_tier(src, release);
+        assert_eq!(ran.out, "0 325\n", "{}", ran.err);
+    }
+}
+
+/// The values before one that ends the program are there before it does.
+#[test]
+fn a_loop_over_a_chain_shows_what_came_before_an_error() {
+    let src = r#"
+fn main() {
+    let v = vec![2, 5, 0, 1];
+    for y in v.iter().map(|x| 10 / x) {
+        println!("{y}");
+    }
+}
+"#;
+    for release in [false, true] {
+        let ran = run_tier(src, release);
+        assert_eq!((ran.code, ran.out.as_str()), (101, "5\n2\n"));
+        assert!(
+            ran.err.starts_with("error: division by zero"),
+            "{}",
+            ran.err
+        );
     }
 }

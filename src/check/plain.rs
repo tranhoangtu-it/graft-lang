@@ -128,7 +128,7 @@ pub(crate) fn of_library(full: &str, sigs: &Signatures) -> Shows {
 
 /// Whether comparing, copying, writing out and freeing values of a type calls no function of
 /// the program, and none of what they lead to can be changed by others.
-fn is_plain(ty: Ty, sigs: &Signatures) -> bool {
+pub(super) fn is_plain(ty: Ty, sigs: &Signatures) -> bool {
     fn look(ty: Ty, sigs: &Signatures, seen: &mut Vec<Ty>) -> bool {
         match ty {
             Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => look(*t, sigs, seen),
@@ -164,7 +164,7 @@ fn is_plain(ty: Ty, sigs: &Signatures) -> bool {
 }
 
 /// Whether something is done when a value of this type goes away.
-fn has_end(ty: Ty, sigs: &Signatures) -> bool {
+pub(super) fn has_end(ty: Ty, sigs: &Signatures) -> bool {
     fn look(ty: Ty, sigs: &Signatures, seen: &mut Vec<&'static str>) -> bool {
         match ty {
             Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => look(*t, sigs, seen),
@@ -390,10 +390,8 @@ impl<'n> Look<'n, '_> {
                     self.note(Shows::End, n);
                 }
             }
-            "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                if !n.kids.iter().all(|k| self.is_plain(k)) {
-                    self.note(Shows::More, n);
-                }
+            "==" | "!=" | "<" | "<=" | ">" | ">=" if !n.kids.iter().all(|k| self.is_plain(k)) => {
+                self.note(Shows::More, n);
             }
             _ => {}
         }
@@ -509,11 +507,13 @@ mod tests {
                 let at = crate::printer::print_snippet(&n.kids[1]);
                 found.push(format!("takes [{at}]"));
             }
-            (Kind::Binary, _) if matches!(&*n.val, "/" | "%") && n.kids[1].kind != Kind::Int => {
-                if !matches!(n.ty.get(), Some(Ty::F64 | Ty::F32)) {
-                    let by = crate::printer::print_snippet(&n.kids[1]);
-                    found.push(format!("divides by {by}"));
-                }
+            (Kind::Binary, _)
+                if matches!(&*n.val, "/" | "%")
+                    && n.kids[1].kind != Kind::Int
+                    && !matches!(n.ty.get(), Some(Ty::F64 | Ty::F32)) =>
+            {
+                let by = crate::printer::print_snippet(&n.kids[1]);
+                found.push(format!("divides by {by}"));
             }
             _ => {}
         }

@@ -42,9 +42,9 @@ impl<'a> Lowerer<'a> {
             if check::chained(self.ty(n)?).is_some() {
                 return internal("a chain as a value");
             }
-            return self.chain_ends(n, function);
+            return self.with_zips(n, false, |s| s.chain_ends(n, function));
         }
-        if let Some(values) = self.in_order(n, name)? {
+        if let Some(values) = self.in_order(n)? {
             return Ok(values);
         }
         // A list that was made on the spot is nobody else's.
@@ -408,7 +408,7 @@ impl<'a> Lowerer<'a> {
                 let value = arg()?;
                 return self.value_of(value, self.ty(value)?);
             }
-            "len" => return Ok(vec![self.length(arg()?)?]),
+            "len" => return Ok(vec![self.length(n)?]),
             "clone" => {
                 let spot = self.spot(arg()?)?;
                 return self.clone_of(spot.ty, spot.place);
@@ -514,9 +514,17 @@ impl<'a> Lowerer<'a> {
         Expr::Get(at)
     }
 
-    fn length(&mut self, a: &'a Node) -> R<Expr> {
-        if self.is_chain(a)? {
-            return self.count_of(a);
+    fn length(&mut self, n: &'a Node) -> R<Expr> {
+        let Some(mut a) = n.kids.first() else {
+            return internal("the length of nothing");
+        };
+        // Rust knows it without calling the functions of a chain, and `count` calls them.
+        if n.val == ".len" && !self.sigs.runtime {
+            a = check::counted(a);
+        }
+        let is_told = !self.sigs.runtime && check::come_in_turn(a, self.sigs);
+        if self.is_chain(a)? || is_told {
+            return self.with_zips(a, false, |s| s.count_of(a));
         }
         let spot = self.spot(a)?;
         if let Ty::Arr(_, len) = spot.ty {

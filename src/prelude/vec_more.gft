@@ -121,3 +121,17 @@ fn swap_with_slice<T>(v: &mut [T], other: &mut [T]) {
         __swap(__word(v) + 8, __word(other) + 8, bytes);
     }
 }
+
+// The last element that is wanted, and the one so many before the last.
+fn rfind<T>(v: &[T], wanted: fn(&T) -> bool) -> option<T> {
+    for i in (0..len(v)).rev() {
+        if wanted(v[i]) {
+            return some(clone(v[i]));
+        }
+    }
+    none
+}
+
+fn nth_back<T>(v: &[T], i: i64) -> option<T> {
+    get(v, len(v) - 1 - i)
+}

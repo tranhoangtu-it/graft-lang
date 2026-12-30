@@ -403,6 +403,8 @@ struct Parser {
     returned: Option<Ty>,
     /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
     lent_until: u32,
+    /// Where the last chain ends that collect made a list of, without a call that says so.
+    collected: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
     /// Where the last `as_str()` that was left out ended.
@@ -533,6 +535,7 @@ impl Parser {
             wanted: None,
             returned: None,
             lent_until: 0,
+            collected: u32::MAX,
             iter_until: u32::MAX,
             said_str: None,
             gives_to_option: false,

@@ -10,6 +10,7 @@ use crate::types::{Ty, BUILTIN_TYPES};
 
 use super::context::{Cx, Held};
 use super::places::{Looked, Movable, Writable};
+use super::plain::Shows;
 use super::Checker;
 
 /// A place that a chain goes through or that a function in it uses, by its variable, and
@@ -297,49 +298,46 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Reports a chain whose functions print or change something where a list is made of its
-    /// values before the last function sees them, or sees them the other way round: Rust calls
-    /// one function after the other for each value.
+    /// Reports a chain whose functions Rust calls for one value after the other, which shows,
+    /// where something in it cannot go through the values like that here.
     pub(super) fn chains_in_order(&mut self, f: &Node, cx: &Cx<'_>) {
-        // Those that call their own function for each value.
-        const FOR_EACH: [&str; 10] = [
-            "min_by_key",
-            "max_by_key",
-            "least_by_key",
-            "greatest_by_key",
-            "min_by",
-            "max_by",
-            "least_by",
-            "greatest_by",
-            "reduce",
-            "partition",
-        ];
-        // Those that need not see all values, and those that begin at the end.
-        const OTHERS: [&str; 5] = ["rev", "rposition", "try_fold", "try_fold_ok", "is_sorted"];
-        fn wrong(n: &Node) -> Option<(&Node, &'static str)> {
-            let function = match (n.kind, n.target.get()) {
-                (Kind::Call, Some(Ty::Named(full, _))) => full.strip_prefix("std::vec::"),
-                _ => None,
-            };
-            let shows = |f: &&str| {
-                let acts = n.kids[1..].iter().any(super::acts);
-                let asks = OTHERS.contains(f) || acts && FOR_EACH.contains(f);
-                asks && crate::lower::acting(&n.kids[0]).0 > 0
-            };
-            let here = function.filter(shows).map(|f| (n, f));
-            here.or_else(|| n.kids.iter().find_map(wrong))
-        }
         if self.sigs.runtime {
             return;
         }
-        if let Some((n, function)) = wrong(&f.kids[3]) {
+        if let Some((n, name)) = super::turns::disturbed(&f.kids[3], &cx.changing_loops, self.sigs)
+        {
             let path = cx.path_of(n).unwrap_or_default();
-            let function = function.replace("least", "min").replace("greatest", "max");
             let msg = format!(
-                "the functions of this chain print or change something, and Rust calls them in another order for `{function}` than they are called here; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
+                "`{name}` is changed while a chain that uses it is gone through: its functions are called for one value after the other, so it has to stay as it is until the last one; give the list a name first, `let all: Vec<_> = .. .collect();`, and go on with that"
             );
-            self.emit("E0408", msg, n.span, path, None);
+            self.emit("E0404", msg, n.span, path, None);
+            return;
         }
+        let Some(wrong) = super::turns::wrong(&f.kids[3], self.sigs) else {
+            return;
+        };
+        let path = cx.path_of(wrong.at).unwrap_or_default();
+        let by = wrong.cause.by;
+        // Of a longer text the call says as much.
+        let text = match by.kind {
+            Kind::Lambda => "this chain has a function that".to_string(),
+            _ => format!("`{}`", crate::printer::print_snippet(by)),
+        };
+        let does = match wrong.cause.shows {
+            Shows::End => "can end the program",
+            _ => "can print or change something",
+        };
+        let function = wrong.function.replace("least", "min");
+        let function = function.replace("greatest", "max");
+        let msg = match &*function {
+            "len" => format!(
+                "{text} {does}, and Rust does not call it to know the `len`; ask the list itself how long it is, or write `.count()` to have it called for each value"
+            ),
+            _ => format!(
+                "{text} {does}, and Rust calls it in another order for `{function}` than it is called here, or less often; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
+            ),
+        };
+        self.emit("E0408", msg, wrong.at.span, path, None);
     }
 
     /// Holds what a chain uses as long as one of the names is used, or for a loop.
