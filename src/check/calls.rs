@@ -16,7 +16,7 @@ use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
 use super::places::{Looked, Movable};
 use super::variants::Variant;
-use super::{foreign, Checker};
+use super::{foreign, short_floats, Checker};
 
 /// How many bytes a character literal takes in a string, if it is more than one.
 pub(super) fn bytes_of_character(n: &Node) -> Option<usize> {
@@ -683,6 +683,11 @@ impl<'s> Checker<'s> {
                 let goes_through = match p {
                     Ty::Named("iter", _) => self.values_of(g).is_some(),
                     Ty::Slice(_, false) => is_chain && c.full.starts_with("std::vec::"),
+                    // `round(1.5)` in a program with `fn round(x: f32)` is that function, and
+                    // the literal is an `f32`.
+                    _ if !method && !is_library(&c.full) => {
+                        short_floats::others_of(g).any(|g| could_take(*p, g))
+                    }
                     _ => false,
                 };
                 c.sig.params.len() == n.kids.len() && (could_take(*p, g) || goes_through)

@@ -1098,9 +1098,15 @@ those without a sign `is_power_of_two` and `next_power_of_two`, and `neg`, `pow`
 A `big` has `abs`, `pow`, `gcd`, `isqrt` and `pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
 
 **`f64`**: `abs`, `sqrt`, `cbrt`, `hypot(y)`, `floor`, `ceil`, `round`, `trunc`, `fract`, `exp`, `ln`,
-`log2`, `log10`, `pow`, `powi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`,
-`to_radians`, `to_degrees`, `is_nan`, `is_finite`, `to_bits`, `f64::from_bits`; `f64::PI`, `f64::E`,
-and likewise `MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY` and `NAN`.
+`log2`, `log10`, `log(base)`, `exp2`, `exp_m1`, `ln_1p`, `pow`, `powi`, `sin`, `cos`, `tan`, `sin_cos`,
+`asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `mul_add(y, z)`,
+`copysign(sign)`, `rem_euclid(m)`, `div_euclid(m)`, `to_radians`, `to_degrees`, `is_nan`, `is_finite`,
+`to_bits`, `f64::from_bits`; `f64::PI`, `f64::E`, and likewise `MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`,
+`INFINITY` and `NAN`. An `f32` has them too. These functions are part of the library and not of the
+system, so a program prints the same digits on Windows and on Linux. Nearly every result is the closest
+number there is, and else the one beside it; `hypot` can be a little further off, and `powi` and `log(base)`
+work in steps that each round, as they do in Rust. Rust asks the system for most of them, so its last
+digit can differ between two systems, and from the one here.
 
 **`char`**: `is_letter`, `is_digit`, `is_alphanumeric`, `is_space`, `is_upper`, `is_lower`, `to_upper`,
 `to_lower`, `to_digit(base) -> option<i64>`; `to_char(code)` and `to_i64(c)`. `is_digit` and `is_space`
