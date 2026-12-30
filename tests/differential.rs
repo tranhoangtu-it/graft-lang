@@ -17,7 +17,7 @@ use common::{
 /// What the programs must keep on doing, by a piece of source that shows it, and how
 /// many in a hundred at least. That is far below what is usual, since other programs are
 /// tried each time.
-const FEATURES: [(&str, usize); 45] = [
+const FEATURES: [(&str, usize); 46] = [
     ("(match ", 40),
     ("match ", 70),
     ("if let ", 3),
@@ -64,6 +64,8 @@ const FEATURES: [(&str, usize); 45] = [
     ("{ a0:", 5),
     (": i64| { v", 1),
     (".for_each(f", 1),
+    // Chains whose functions print, which `random_chain.rs` switches on.
+    ("print(\"step ", 0),
 ];
 
 /// Most failures that are written out.
@@ -136,13 +138,19 @@ fn check_program(src: &str, stats: &mut Stats) -> Result<(), String> {
     for (count, (piece, _)) in stats.features.0.iter_mut().zip(FEATURES) {
         *count += usize::from(random.contains(piece));
     }
-    if got != want {
+    // Where several functions of a chain can end the program, another one may do it, as long as
+    // everything that was printed before is the same.
+    let is_other = |got: &Ran| match Use::Direct.is_on() && want.code == 101 {
+        true => (&got.out, got.code) != (&want.out, want.code),
+        false => *got != want,
+    };
+    if is_other(&got) {
         return Err(format!(
             "compiled code differs: {}",
             difference(&got, &want)
         ));
     }
-    if got_release != want {
+    if is_other(&got_release) {
         let how = difference(&got_release, &want);
         return Err(format!("the release build differs: {how}"));
     }
