@@ -161,6 +161,16 @@ impl<'s> Checker<'s> {
         if n.val == crate::ast::ONE_BY_ONE {
             return self.one_by_one(n, cx);
         }
+        // `T::max(a, b)` for a type parameter `T` is `max(a, b)`, which is there for any type,
+        // unless a trait of the program gives `T` a function of that name.
+        let written = match self.of_param(written, cx) {
+            Some((param, any @ ("max" | "min" | "clamp" | "cmp" | "partial_cmp")))
+                if self.function_by_trait(param, any, cx).is_none() =>
+            {
+                any
+            }
+            _ => written,
+        };
         if let Some((param, function)) = self.of_param(written, cx) {
             // `T::new(a)` for a type parameter `T`.
             let sigs: &'s Signatures = self.sigs;
