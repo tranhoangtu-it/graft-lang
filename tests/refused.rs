@@ -21,9 +21,63 @@ fn what_would_break_memory_or_types_is_refused() {
         ("E0303", format!("fn loud(n: &i64) -> i64 uses io {{ print(n); return n; }}\nfn apply(f: fn(&i64) -> i64) -> i64 {{ return f(1); }}\n{}", main_of("print(apply(loud));"))),
         ("E0301", format!("fn loud(n: i64) -> i64 uses io {{ print(n); return n; }}\nfn pure(n: i64) -> i64 {{ return n.loud(); }}\n{}", main_of("print(pure(1));"))),
         ("E0201", format!("fn a(x: i64) -> i64 {{ return x; }}\n{}", main_of("let f = a; print(f == a);"))),
+        // An end goes with how many numbers there are.
+        ("E0203", main_of("let mut r = 1..5; r.end = 9; print(r);")),
+        // There is no end to them, or it is not known yet.
+        ("E0801", main_of("print(\"{:?}\", 2..);")),
+        ("E0801", main_of("let mut it; it = 10..; print(it.next());")),
+        ("E0801", main_of("let c = args().is_empty(); let r = if c { 1.. } else { 5.. }; for i in r { print(i); break; }")),
+        ("E0407", main_of("let mut m: map<i64, i64> = new_map(); for entry in m.iter_mut() { entry.1 += 1; }")),
     ];
     for (code, src) in cases {
         assert_eq!(diag_codes(&src), [code], "{src}");
+    }
+}
+
+/// A number as it is written has to fit into the type that somebody declared for it, as in Rust.
+#[test]
+fn a_number_without_room_in_its_declared_type_is_refused() {
+    let refused = [
+        "let x = 300i8;",
+        "let x = 128i8;",
+        "let x = 0x1_0000u16;",
+        "let x = 4294967296u32;",
+        "let x: u8 = 256;",
+        "let x: u8 = -1;",
+        "let x: i8 = 0x80;",
+        "let x: i32 = -2147483649;",
+        "let x: usize = -1;",
+        "let x: vec<vec<u8>> = [[1], [2, 300]];",
+        "let x: [u16; 9] = [65536; 9];",
+        "let x: (u8, option<i8>) = (1, some(128));",
+        "let x: u8 = if c { 1 } else { match c { true => 2, _ => 1000 } };",
+        "let x = small(256);",
+        "let x = short(&[1, 40000]);",
+        "let x = P { a: 1, b: -129 };",
+        "let x = E::A(70000);",
+    ];
+    let known = "struct P { a: u8, b: i8 }\nenum E { A(u16) }\nfn small(n: u8) -> u8 { n }\nfn short(v: &[i16]) -> i64 { len(v) }\n";
+    let source = |body: &str| format!("{known}fn main() {{ let c = len(\"a\") > 0; {body} }}\n");
+    for body in refused {
+        assert_eq!(diag_codes(&source(body)), ["E0003"], "{body}");
+    }
+    assert_eq!(diag_codes("const K: u8 = 256;"), ["E0003"]);
+    for ret in ["256", "return 256;"] {
+        let of_function = format!("fn f() -> u8 {{ {ret} }}\n");
+        assert_eq!(diag_codes(&of_function), ["E0003"], "{ret}");
+    }
+    let fine = [
+        "let x = -128i8;",
+        "let x = 4294967295u32;",
+        "let x: i8 = -128;",
+        "let x: u64 = 18446744073709551615;",
+        "let x: u8 = 300 as u8;",
+        "let x: i32 = 0x7fff_ffff;",
+        // Only its use says that this is a `u8`, which nobody declared.
+        "let mut x = 0; x += small(1); if x < 256 { x += 300; }",
+    ];
+    for body in fine {
+        assert!(diag_codes(&source(body)).is_empty(), "{body}");
     }
 }
 
@@ -191,6 +245,67 @@ fn a_clone_written_by_hand_only_copies() {
 
 /// `clamp` with its bounds the wrong way round stops, as it does in Rust.
 #[test]
+fn an_entry_of_a_map_is_not_changed_by_its_position() {
+    let given = "use std::collections::BTreeMap;\nfn given() -> BTreeMap<usize, (usize, usize)> { BTreeMap::new() }\n";
+    for step in [
+        "for (k, v) in m.iter_mut().skip(1) { println!(\"{} {:?}\", k, v); }",
+        "for (_, v) in m.iter_mut().rev() { v.0 += 1; }",
+        "for (i, (_, v)) in m.iter_mut().enumerate().filter(|(i, _)| i % 2 == 0) { v.0 += i; }",
+        "for ((_, v), x) in m.iter_mut().zip([7, 8]) { v.0 += x; }",
+        "for e in m.iter_mut().take(1) { e.1.0 += 1; }",
+        "m.iter_mut().filter(|(k, _)| **k > 1).for_each(|(_, v)| v.0 += 1);",
+        "if let Some((_, v)) = m.iter_mut().nth(1) { v.0 += 1; }",
+        "if let Some((_, v)) = m.iter_mut().next() { v.0 += 1; }",
+        "if let Some((_, v)) = m.iter_mut().find(|(k, _)| **k > 1) { v.0 += 1; }",
+        "if let Some((_, v)) = m.iter_mut().max_by_key(|(_, v)| v.0) { v.0 += 1; }",
+    ] {
+        let src = format!("{given}fn main() {{ let mut m = given(); {step} }}\n");
+        let codes = diag_codes(&src);
+        assert!(codes.iter().any(|c| c == "E0407"), "{codes:?} {src}");
+    }
+}
+
+/// Rust writes `2..9` or `Iter([..])` for what is still to come, which is a list here.
+#[test]
+fn an_iterator_that_gave_some_values_is_not_shown_as_a_list() {
+    for steps in [
+        "let mut r = 1..9; r.next(); println!(\"{:?}\", r);",
+        "let mut r = 1..=9; r.next(); println!(\"{r:?}\");",
+        "let v = vec![1, 2]; let mut it = v.iter(); it.next(); let s = format!(\"{:?}\", it); println!(\"{s}\");",
+        "let mut it = \"ab\".chars(); it.next(); dbg!(&it);",
+    ] {
+        assert_eq!(diag_codes(&main_of(steps)), ["E0002"], "{steps}");
+    }
+    // Another variable of the same name, and what was collected.
+    for steps in [
+        "let mut r = 1..9; r.next(); let r = vec![1]; println!(\"{:?}\", r);",
+        "let mut r = 1..9; r.next(); println!(\"{:?}\", r.clone().collect::<Vec<_>>());",
+    ] {
+        assert_eq!(diag_codes(&main_of(steps)), [""; 0], "{steps}");
+    }
+}
+
+#[test]
+fn a_part_of_a_list_is_not_said_by_a_range_that_was_kept() {
+    for steps in [
+        "let v = vec![1, 2, 3]; let r = 0..2; println!(\"{:?}\", &v[r]);",
+        "let v = vec![1, 2, 3]; let r = 0..=1; println!(\"{:?}\", &v[r]);",
+    ] {
+        assert_eq!(diag_codes(&main_of(steps)), ["E0201"], "{steps}");
+    }
+    // Nor is what stays as it is changed in a loop.
+    for steps in [
+        "let mut s: BTreeSet<i64> = new_btree_set(); s.insert(1); for x in &mut s { x += 1; }",
+        "let mut d: deque<i64> = [1].to_deque(); for x in &mut d { x += 1; }",
+    ] {
+        assert!(
+            diag_codes(&main_of(steps)).contains(&"E0407".to_string()),
+            "{steps}"
+        );
+    }
+}
+
+#[test]
 fn clamp_takes_the_lower_bound_first() {
     let crossed = run_full(&main_of("let low = 3; print(clamp(5, low, 1));"));
     assert_eq!(crossed.code, 101);
@@ -202,4 +317,33 @@ fn clamp_takes_the_lower_bound_first() {
         crossed.err
     );
     assert_eq!(run_full(&main_of("print(clamp(5, 1, 3));")).out, "3\n");
+}
+
+/// A base that no digits are for stops the program, also when it is only known then.
+#[test]
+fn digits_are_for_a_base_up_to_36() {
+    for call in [
+        "'1'.to_digit(37)",
+        "'1'.to_digit(1)",
+        "'x'.to_digit(0)",
+        "char::from_digit(1, 37)",
+    ] {
+        let ran = run_full(&main_of(&format!("print({call}.is_some());")));
+        assert_eq!((ran.out.as_str(), ran.code), ("", 101), "{call}");
+        assert!(ran.err.starts_with("error: a base is "), "{}", ran.err);
+    }
+}
+
+/// Days and seconds are added to a date by numbers that can be negative, also those that are read.
+#[test]
+fn what_is_added_to_a_date_can_be_read() {
+    let src = main_of(
+        "let day = DateTime::new(2026, 12, 30, 12, 0, 0).unwrap();
+        let back = \"-5\".parse().unwrap_or(0);
+        print(day.add_days(back));
+        print(day.add_days(\"-1\".parse().unwrap_or(0)));
+        print(day.add_seconds(\"-60\".parse().unwrap_or(0)));",
+    );
+    let days = "2026-12-25T12:00:00Z\n2026-12-29T12:00:00Z\n2026-12-30T11:59:00Z\n";
+    assert_eq!(run_full(&src).out, days);
 }

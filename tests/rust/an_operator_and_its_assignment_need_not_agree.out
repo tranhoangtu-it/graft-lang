@@ -1,0 +1,13 @@
+V { x: 6, how: "add" }
+V { x: 7, how: "add_assign" }
+V { x: 21, how: "mul" }
+V { x: 63, how: "mul_assign" }
+V { x: 62, how: "sub" }
+V { x: 63, how: "add" }
+V { x: 64, how: "add_assign" }
+14
+V { x: 2, how: "add" }
+V { x: 3, how: "add_assign" }
+V { x: 63, how: "add" }
+M { d: [6.5, 12.5] }
+xyy

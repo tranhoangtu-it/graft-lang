@@ -102,6 +102,7 @@ impl Checker<'_> {
         let outer_ret = std::mem::replace(&mut cx.ret, ret);
         let flow = cx.flow.clone();
         let acts = std::mem::take(&mut cx.acts);
+        let unseen = std::mem::take(&mut cx.unseen);
         let mark = cx.mark();
         let since = cx.lent.len();
         let params = std::mem::replace(&mut cx.params, 0);
@@ -155,13 +156,14 @@ impl Checker<'_> {
             cx.note_target(n, &notes.join(" "), &along);
             self.lend_to_thread(n, &around, mark, cx);
             cx.acts |= acts;
+            cx.unseen |= unseen;
             cx.looks_around = false;
             let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
             let function = Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak());
             return Some(Ty::with_args("once", &[function]));
         }
         // And in which order several of them do something shows.
-        let is_acting = cx.acts || !changed.is_empty();
+        let is_acting = cx.acts || cx.unseen || !changed.is_empty();
         cx.has_acting |= is_acting;
         let args = if is_acting { ACTS } else { &[] };
         let stays = cx.acts || !around.is_empty();
@@ -177,6 +179,7 @@ impl Checker<'_> {
             self.no_copy_changes(n, &changed, cx);
         }
         cx.acts |= acts;
+        cx.unseen |= unseen;
         cx.looks_around = stays && !is_kept;
         if stays && !is_lent && !is_kept {
             let name = |a: &Around| cx.vars[a.var].name;
@@ -237,7 +240,7 @@ impl Checker<'_> {
             );
             n.kind == Kind::Call && is_one || n.kids.iter().any(asks)
         }
-        self.project.items.iter().any(asks)
+        self.program.items.iter().any(asks)
     }
 
     /// The lambda that a variable was declared with.

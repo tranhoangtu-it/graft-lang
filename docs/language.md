@@ -73,12 +73,24 @@ A length, a position or a count calculates like an `i64`, so `len(v) - 5` can be
 `len(v) - 1 >= 0` asks what it says. Only what would leave its range answers as for a `usize` in Rust: of a
 list of three elements, `len(v).checked_sub(5)` is `none` and `len(v).saturating_sub(5)` is 0. The numbers of a
 range are of the type of its ends. `b'a'` and the `bytes()` of a text are of the type `u8`, while a byte that is
-taken out by its position, `s[i]`, is an `i64`.
+taken out by its position, `s[i]`, is an `i64`; those of `let b = s.as_bytes();` are `u8` by position too.
+
+A number written without a type gets its kind from what it meets later in the function: what it is
+compared or calculated with, or the parameter, the field, the result or the element it goes to. One that is used as a position or
+beside a length is a length. So `let mut crc = 0xFFFFFFFF;` in a function that ends with `!crc` and returns
+a `u32` is a `u32`, and after `let mut h = 0; for b in s.bytes() { h = (h << 5) + b; }` `h` is a `u8`, whose `<<`
+keeps 8 bits. Where such a number then goes to a place with another type written, as the result of a function `-> i64`,
+no kind fits both and it is an `i64` from the start, and so is one of which nothing says the kind. A literal that
+has no room in the type written for it, `300i8` or `let x: u8 = 256;`, is an error.
+
+What a function of a number gives has the kind it has in Rust: `count_ones`, `leading_zeros`, `ilog2` and
+`to_digit` a `u32`, `unsigned_abs` and `abs_diff` a number without a sign, `x.to_bits()` of an `f64` a `u64`. So does what is
+read from a text for one of them: an exponent of `powi` is read as an `i32`, one of `pow`, a base and a count of bits as a `u32`.
 
 `u128` and `i128` are two words that are copied like an `i64`, and they have its operators and
 functions. They go together with no other numbers, so `x as u128` or `to_u128(x)` stands where one of
 64 bits meets them; a literal is of whatever type its place calls for. `let mut sum = 0;` to which a
-`u128` is added later becomes one from the start. Such numbers wrap around at their own size, and a
+`u128` is added later is one from the start. Such numbers wrap around at their own size, and a
 shift counts modulo 128. For numbers that have no end there is `big`.
 
 ```rust
@@ -391,8 +403,10 @@ other way. With `&` instead of `&mut` it can be read but not changed. One that i
 `*at = none;` changes what it stands for. A parameter `mut x: &mut T`, as Rust writes it, is such a variable of the
 function: `x = other;` leaves the caller's value alone, while without the `mut` it writes there.
 `std::mem::swap(&mut a, &mut b)` and `(a, b) = (b, a)` exchange what two such variables stand for,
-`std::mem::swap(a, b)` the values. A `&` variable that gets a part of a text or a list holds a copy of it, so
-`s = &s[1..]` in a loop copies what is left each time.
+`std::mem::swap(a, b)` the values. A `&` variable can look at one part of a text or a list after the other,
+`rest = &rest[1..];`. Up to its last mention the list stays lent, and while something found in one part is still
+used, the variable can't go on to the next. Each step writes the part down again, so
+a walk to the end of a very long list is faster with an index.
 
 A part of a list can get a name in the same way. After `let row = &mut grid[y * w..(y + 1) * w];`,
 `row` is a list of those elements where they are: `row[0] = 1`, `row.sort()` and a function that takes
@@ -569,7 +583,9 @@ function `from_str`. What can go wrong with it is a `ParseIntError`, a `ParseFlo
 `ParseBoolError` or a `ParseCharError`, with the texts these have in Rust, and `n.try_into()` gives a
 `TryFromIntError` for a number that does not fit. A number beside it, as in `unwrap_or(0)`, says nothing about
 its type: `let port: u16 = "70000".parse().unwrap_or(8080);` is 8080. Where nothing says it, a whole number that
-is read is an `i32`, as in Rust, so write `let n: i64 = ..` for one that can be larger.
+is read is an `i32`, as in Rust, so write `let n: i64 = ..` for one that can be larger. One whose kind only the
+name in a `match` or a loop carries needs its type written before a function of a trait is called on it that exists
+for several kinds.
 
 `main` may be `fn main() -> result<unit, string>` and end with `ok()`. An error then goes to the
 error output, with `error: ` before it, and the exit code is 1. For things that can only go wrong
@@ -1098,9 +1114,15 @@ those without a sign `is_power_of_two` and `next_power_of_two`, and `neg`, `pow`
 A `big` has `abs`, `pow`, `gcd`, `isqrt` and `pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
 
 **`f64`**: `abs`, `sqrt`, `cbrt`, `hypot(y)`, `floor`, `ceil`, `round`, `trunc`, `fract`, `exp`, `ln`,
-`log2`, `log10`, `pow`, `powi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`,
-`to_radians`, `to_degrees`, `is_nan`, `is_finite`, `to_bits`, `f64::from_bits`; `f64::PI`, `f64::E`,
-and likewise `MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY` and `NAN`.
+`log2`, `log10`, `log(base)`, `exp2`, `exp_m1`, `ln_1p`, `pow`, `powi`, `sin`, `cos`, `tan`, `sin_cos`,
+`asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `mul_add(y, z)`,
+`copysign(sign)`, `rem_euclid(m)`, `div_euclid(m)`, `to_radians`, `to_degrees`, `is_nan`, `is_finite`,
+`to_bits`, `f64::from_bits`; `f64::PI`, `f64::E`, and likewise `MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`,
+`INFINITY` and `NAN`. An `f32` has them too. These functions are part of the library and not of the
+system, so a program prints the same digits on Windows and on Linux. Nearly every result is the closest
+number there is, and else the one beside it; `hypot` can be a little further off, and `powi` and `log(base)`
+work in steps that each round, as they do in Rust. Rust asks the system for most of them, so its last
+digit can differ between two systems, and from the one here.
 
 **`char`**: `is_letter`, `is_digit`, `is_alphanumeric`, `is_space`, `is_upper`, `is_lower`, `to_upper`,
 `to_lower`, `to_digit(base) -> option<i64>`; `to_char(code)` and `to_i64(c)`. `is_digit` and `is_space`
@@ -1344,7 +1366,15 @@ A type parameter with `T: number` stands for a number, not for a type of your ow
 `&mut` goes through the types of the library, not through a type with a function `into_iter`. What
 `iter_mut()` gives can be changed in a loop or be one element that is looked for, as with `find` or
 `min_by_key`, but not kept in a list, and a list can't be lent in two parts (`split_at_mut`). As a value,
-a part such as `v[a..b]` is a copy.
+a part such as `v[a..b]` is a copy, and so is what `rev`, `skip`, `filter`, `first`, `get`, `find` and `values` give:
+a `Cell`, a `RefCell` or a lock that lies in an element itself can be changed through `for x in &list`, `list[i]`,
+`for_each` and the first function after `iter()`, and elsewhere such a change is refused (E0408). Keep such
+values in an `Rc`. `(*rc).clone()` gives another owner and no copy of what is behind the `Rc`.
+
+The entries of a map that change are found by their key: `for (key, value) in map.iter_mut()` goes through all,
+also with `enumerate`, and `map.get_mut(&key)` finds one, while `skip`, `filter`, `rev` or `take` after
+`map.iter_mut()` are refused (E0407). A part of a list is meant by its ends, `v[r.start..r.end]`, not by a range that is
+kept in `r`. A range or an iterator that was asked with `next()` can't be shown with `{:?}`.
 
 A character has one character in the other case: for the hundred or so whose upper case is several, such
 as `ß`, `c.to_uppercase()` gives the character itself, while a text gets all of them. `{:?}` writes

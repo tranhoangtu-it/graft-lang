@@ -1,0 +1,32 @@
+true Err(TryFromIntError(PosOverflow))
+Ok([1, 200])
+[true, false, false]
+[1, 0]
+[1, 0]
+[1]
+Some(Err(TryFromIntError(PosOverflow))) Some(Ok(20))
+None
+[true, false, false]
+Ok([97, 233])
+[Some(97), Some(233), None] true
+Ok(233) false
+Some('B')
+Err(TryFromIntError(PosOverflow)) Ok(7000)
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(NegOverflow))
+Err(TryFromIntError(PosOverflow)) 44 255
+false Ok(65535)
+false Ok(30)
+Ok(0.1) Ok(true)
+7 7 8 [1, 9]
+[1, 4]
+[Some(1), None, None]
+[4]
+[10, 0, 0, 0] [1, 0, -5]
+3 4
+None 5
+7
+7
+-7
+9
+5 5
+È 6

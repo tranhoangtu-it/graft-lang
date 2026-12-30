@@ -14,7 +14,7 @@ use crate::defs::LIBRARY;
 use crate::diag::{line_col, Diagnostic};
 use crate::lexer::{is_name, SyntaxError};
 use crate::package::{self, Mode};
-use crate::parser::{parse_one_of, ParsedFile};
+use crate::parser::{parse_one_of, Beside, ParsedFile};
 
 pub struct SourceFile {
     pub path: String,
@@ -447,8 +447,12 @@ fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
         });
     }
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();
-    let ends = files.len() > 1 && files.iter().any(|f| f.text.contains("Drop for "));
-    let parse = |&(i, f): &(usize, &SourceFile)| parse_one_of(&f.text, i as u32, &f.module, ends);
+    let beside = match files.as_slice() {
+        [_] => Beside::default(),
+        files => Beside::of_files(files.iter().map(|f| f.text.as_str())),
+    };
+    let parse =
+        |&(i, f): &(usize, &SourceFile)| parse_one_of(&f.text, i as u32, &f.module, &beside);
     let bytes: usize = files.iter().map(|f| f.text.len()).sum();
     let parsed = match bytes < PARALLEL_MIN {
         true => indexed.iter().map(parse).collect(),

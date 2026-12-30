@@ -45,6 +45,10 @@ fn back<T>(d: &deque<T>) -> option<T> {
     if len(d.back) > 0 { d.back.last() } else { d.front.first() }
 }
 
+fn element_positions<T>(d: &deque<T>) -> range<usize> {
+    0..len(d)
+}
+
 // Elements where they are, to be changed.
 fn get_mut<T>(d: &mut deque<T>, i: i64) -> option<&mut T> {
     if i >= 0 && i < len(d) { some(&mut d[i]) } else { none }

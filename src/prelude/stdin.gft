@@ -7,14 +7,14 @@ fn lock(from: &Stdin) -> Stdin {
     clone(from)
 }
 
-// Adds the next line to `text`, with its line break, and gives how many bytes that are.
+// Adds the next line to `text` as it is, with its line break if it has one, and gives how many
+// bytes that are.
 fn read_line(from: &Stdin, text: &mut string) -> result<i64, string> uses io {
-    let some(line) = std::read_line() else {
+    let some(line) = __whole_line() else {
         return ok(0);
     };
     text += line;
-    text.push('\n');
-    ok(len(line) + 1)
+    ok(len(line))
 }
 
 // Adds all of the input that is left to `text`.

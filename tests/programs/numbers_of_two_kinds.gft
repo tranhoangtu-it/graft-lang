@@ -1,0 +1,53 @@
+// A number without a type that meets bytes and then goes where an `i64` is written: no program
+// of Rust does that, and here it has 64 bits from the start.
+struct Table { size: i64, seed: i64 }
+
+fn hash(s: &string) -> i64 {
+    let mut h = 0;
+    for b in s.bytes() { h = (h << 5) + b; }
+    h
+}
+
+fn into_let(s: &string) -> i64 {
+    let mut h = 0;
+    for b in s.bytes() { h = (h << 5) + b; }
+    let all: i64 = h;
+    all
+}
+
+fn show(n: i64) uses io { print(n); }
+
+fn into_call(s: &string) uses io {
+    let mut h = 0;
+    for b in s.bytes() { h = (h << 5) + b; }
+    show(h);
+}
+
+fn into_field(s: &string) -> Table {
+    let mut h = 0;
+    for b in s.bytes() { h = (h << 5) + b; }
+    Table { size: 3, seed: h }
+}
+
+fn into_field_later(s: &string) -> Table {
+    let mut t = Table { size: 3, seed: 0 };
+    let mut h = 0;
+    for b in s.bytes() { h = (h << 5) + b; }
+    t.seed = h;
+    t
+}
+
+fn as_last(s: &string) -> i64 {
+    let mut h = 0;
+    for b in s.bytes() { h = (h << 5) + b; }
+    h
+}
+
+fn main() {
+    let s = "hello world";
+    print(hash(s), into_let(s), as_last(s), into_field(s).seed, into_field_later(s).seed);
+    into_call(s);
+}
+
+//> 120769790387770852 120769790387770852 120769790387770852 120769790387770852 120769790387770852
+//> 120769790387770852

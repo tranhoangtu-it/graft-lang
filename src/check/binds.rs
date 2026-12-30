@@ -146,7 +146,12 @@ impl Checker<'_> {
     /// A place on the left side of an assignment.
     fn assigned<'a>(&mut self, t: &'a Node, cx: &mut Cx<'a>) -> Option<Looked> {
         let looked = match t.kind {
-            Kind::Var => self.named(t, true, cx)?,
+            Kind::Var => {
+                let looked = self.named(t, true, cx)?;
+                cx.note(t, looked.ty);
+                looked
+            }
+            // The note on what `index_mut` gives says that it is a place.
             _ => self.look(t, None, cx)?,
         };
         let var = looked
@@ -165,7 +170,6 @@ impl Checker<'_> {
             self.error(cx, "E0402", t, msg, None);
             return None;
         }
-        cx.note(t, looked.ty);
         Some(looked)
     }
 }

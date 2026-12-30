@@ -18,6 +18,7 @@ pub mod guide;
 pub mod hash;
 pub mod hot;
 pub mod ide;
+mod inherent;
 pub mod instance;
 pub mod ir;
 pub mod json;
