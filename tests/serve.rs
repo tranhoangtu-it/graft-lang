@@ -27,7 +27,7 @@ fn reload(files: &[(String, String)]) -> Project {
         let module = module_of_path(path).expect("a module");
         let parsed = parse_in(text, k as u32, &module).expect("canonical text must parse");
         assert_eq!(
-            &printer::print_file(&parsed.items, &parsed.end_comments),
+            &printer::print_items(parsed.items.iter(), &parsed.end_comments, &module),
             text,
             "canonical text must print back to itself"
         );

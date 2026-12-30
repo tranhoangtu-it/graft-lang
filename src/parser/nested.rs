@@ -232,7 +232,12 @@ struct Look {
 
 impl Look {
     /// `tests` are the places of modules for tests.
-    fn at(toks: &[Token], file: &str, tests: &[u32], mark: &'static str) -> Look {
+    fn at(
+        toks: &[Token],
+        file: &str,
+        tests: &[u32],
+        mark: &'static str,
+    ) -> Result<Look, SyntaxError> {
         let file = file.split("::").filter(|p| !p.is_empty());
         let mut look = Look {
             modules: Modules {
@@ -308,7 +313,7 @@ impl Look {
                         let is_mut = toks.get(i + 1).is_some_and(|t| t.t == T::Mut);
                         look.declares(toks, i, i + 1 + usize::from(is_mut), around, current);
                     }
-                    "mod" if matches!(around, Around::Module(_)) => {
+                    "mod" if matches!(around, Around::Module(_) | Around::Brace) => {
                         let opens = toks.get(i + 2).is_some_and(|t| t.t == T::LBrace);
                         if let Some(name) = word(toks.get(i + 1)).filter(|_| opens) {
                             let is_for_tests = tests.contains(&toks[i].start);
@@ -327,7 +332,17 @@ impl Look {
                 _ => {}
             }
         }
-        look
+        let is_open = |place: &&(u32, u32, usize)| place.1 == u32::MAX;
+        if let Some((start, _, m)) = look.modules.places.iter().rev().find(is_open) {
+            let name = look.modules.all[*m].path.join("::");
+            return Err(SyntaxError {
+                code: "E0002",
+                msg: format!("the module `{name}` is not closed; expected `}}` before the end"),
+                start: *start,
+                end: *start + 3,
+            });
+        }
+        Ok(look)
     }
 
     /// Notes what is declared at `at`, whose name is at `name`, unless it belongs to a type.
@@ -731,7 +746,9 @@ impl Modules {
         let first = path.first().map_or("", String::as_str);
         let is_known = |m: &Module| m.inside.contains_key(first) || m.declared.contains_key(first);
         let is_hidden = path.len() == 1 && !self.file.is_empty() && ALWAYS.contains(&first);
-        match self.all.iter().any(is_known) || is_hidden {
+        // What is at the root of the program is what a path from there means.
+        let own = usize::from(self.file.is_empty());
+        match self.all[own..].iter().any(is_known) || is_hidden {
             true => format!("crate::{}", path.join("::")),
             false => path.join("::"),
         }
@@ -963,6 +980,30 @@ impl Modules {
     }
 }
 
+/// The modules inside of a text of the file `file`: where each starts and ends and where its name
+/// stands, with its full name. None if it has none.
+pub(crate) fn modules_in(src: &str, file: &str) -> Vec<(u32, u32, u32, String)> {
+    if !src.contains("mod ") {
+        return Vec::new();
+    }
+    let toks = crate::lexer::lex_all(src, &mut Vec::new());
+    let Ok(look) = Look::at(&toks, file, &[], MARKS[0]) else {
+        return Vec::new();
+    };
+    let whole = |m: usize| {
+        let parts = look.modules.file.iter().chain(&look.modules.all[m].path);
+        parts.map(String::as_str).collect::<Vec<_>>().join("::")
+    };
+    let name_at = |from: u32| {
+        let word = toks.iter().position(|t| t.start == from);
+        word.and_then(|i| toks.get(i + 1)).map_or(from, |t| t.start)
+    };
+    let places = look.modules.places.iter();
+    places
+        .map(|&(from, to, m)| (from, to, name_at(from), whole(m)))
+        .collect()
+}
+
 /// The next mark in `text`: where it starts and ends, and its number.
 fn next_mark(text: &str, mark: &str) -> Option<(usize, usize, usize)> {
     let mut from = 0;
@@ -1012,7 +1053,7 @@ pub(super) fn flatten(
         module,
         is_member,
         is_out,
-    } = Look::at(toks, file, tests, mark);
+    } = Look::at(toks, file, tests, mark).map_err(|e| vec![e])?;
     modules.keep_apart();
     let errors = modules.read_imports();
     if !errors.is_empty() {

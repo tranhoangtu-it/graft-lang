@@ -69,10 +69,12 @@ impl Index {
         for file in 0..proj.units.len() {
             let mut walker = Walker::new(proj.text(file), file, &proj.sigs, &mut index);
             let module = proj.code.files.get(file).map_or("", |f| &f.module);
+            let inside = crate::parser::modules_in(proj.text(file), module);
+            walker.modules(module, &inside);
             for item in proj.items_of(file) {
                 walker.item(item);
             }
-            walker.heads(module);
+            walker.heads();
         }
         index.occurrences.sort_by_key(|o| (o.file, o.start));
         index

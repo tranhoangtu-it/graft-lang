@@ -125,13 +125,17 @@ pub(super) struct Walker<'a> {
     words: Vec<(u32, u32)>,
     taken: Vec<bool>,
     file: u32,
-    module: &'a str,
+    module: String,
     sigs: &'a Signatures,
     /// The variables that can be used here: their names and places in `out.locals`.
     scope: Vec<(&'a str, usize)>,
     type_names: Vec<(&'a str, Key)>,
     /// Where the block ends that is being read.
     until: u32,
+    /// The module of the file and those inside of it: where each starts and ends.
+    modules: Vec<(u32, u32, String)>,
+    /// What `use` gives a short name, with its full name; `*` for all that is in a module.
+    imported: Vec<(String, String)>,
     out: &'a mut Index,
 }
 
@@ -148,11 +152,13 @@ impl<'a> Walker<'a> {
             taken: vec![false; words.len()],
             words,
             file: file as u32,
-            module: "",
+            module: String::new(),
             sigs,
             scope: Vec::new(),
             type_names: Vec::new(),
             until: 0,
+            modules: Vec::new(),
+            imported: Vec::new(),
             out,
         }
     }
@@ -295,8 +301,8 @@ impl<'a> Walker<'a> {
             }
         } else {
             let found = target_of(n).map(str::to_string).or_else(|| {
-                let constant = self.sigs.find_constant(head, self.module);
-                let function = || self.sigs.find_function(head, self.module).map(|(f, _)| f);
+                let constant = self.sigs.find_constant(head, &self.module);
+                let function = || self.sigs.find_function(head, &self.module).map(|(f, _)| f);
                 constant.map(|(f, _)| f).or_else(function)
             });
             if let Some(full) = found {
@@ -332,7 +338,7 @@ impl<'a> Walker<'a> {
                 if let Some(at) = self.claim(written, first.0, first.1) {
                     self.push(at, key, false, Short::No);
                 }
-            } else if let Some(full) = self.sigs.find_type(written, self.module) {
+            } else if let Some(full) = self.type_called(written) {
                 if !crate::types::BUILTIN_TYPES.contains(&full) {
                     self.path(written, full, first.0, self.words[last].1);
                 }
@@ -341,31 +347,165 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// `impl Name<T> {` and `use Name::*;` are not in the tree, but name a type.
-    pub(super) fn heads(&mut self, module: &'a str) {
-        self.module = module;
-        let heads: Vec<(u32, u32)> = self
-            .words
-            .iter()
-            .filter_map(|&w| {
-                let line = self.text.get(..w.0 as usize)?.rsplit('\n').next()?;
-                let ends = match self.word(w) {
-                    "impl" if line.is_empty() => '{',
-                    "use" if line.trim().is_empty() => ';',
-                    _ => return None,
-                };
-                let rest = self.text.get(w.1 as usize..)?;
-                Some((w.1, w.1 + rest.find(ends).unwrap_or(0) as u32))
+    /// The type that `written` means here, by its own name or by one a `use` gives it.
+    fn type_called(&self, written: &str) -> Option<&'static str> {
+        let find = |name: &str| self.sigs.find_type(name, &self.module);
+        find(written).or_else(|| {
+            let (head, rest) = written.split_at(written.find("::").unwrap_or(written.len()));
+            let mut known = self.imported.iter();
+            known.find_map(|(name, full)| match name.as_str() {
+                "*" => find(&format!("{full}::{written}")),
+                name if name == head => find(&format!("{full}{rest}")),
+                _ => None,
             })
-            .collect();
-        for (from, to) in heads {
+        })
+    }
+
+    /// Whether the program has something with this full name.
+    fn is_known(&self, full: &str) -> bool {
+        self.sigs.function(full).is_some()
+            || self.sigs.type_def(full).is_some()
+            || self.sigs.constant(full).is_some()
+            || self.sigs.trait_def(full).is_some()
+    }
+
+    fn module_at(&self, at: u32) -> &str {
+        let mut around = self.modules.iter().rev();
+        let found = around.find(|(from, to, _)| (*from..*to).contains(&at));
+        found.map_or("", |(_, _, name)| name)
+    }
+
+    /// Notes the modules inside of the file `module`, and what every `use` names.
+    pub(super) fn modules(&mut self, module: &str, inside: &[(u32, u32, u32, String)]) {
+        self.modules.push((0, u32::MAX, module.to_string()));
+        for (from, to, at, name) in inside {
+            let last = name.rsplit("::").next().unwrap_or(name);
+            if let Some(at) = self.claim(last, *at, *at + last.len() as u32) {
+                self.push(at, Key::Module(name.clone()), true, Short::No);
+            }
+            self.modules.push((*from, *to, name.clone()));
+        }
+        for (from, to) in self.places_after("use", ';') {
+            self.import(from, to);
+        }
+    }
+
+    /// The names between `use` and `;`.
+    fn import(&mut self, from: u32, to: u32) {
+        let module = self.module_at(from).to_string();
+        let first = self.words.partition_point(|w| w.0 < from);
+        let count = self.words[first..].iter().take_while(|w| w.1 <= to);
+        let words: Vec<(u32, u32)> = count.copied().collect();
+        // What stands before each `{` that is open.
+        let mut outer: Vec<Vec<(u32, u32)>> = Vec::new();
+        let mut path: Vec<(u32, u32)> = Vec::new();
+        let mut alias = None;
+        for (i, word) in words.iter().enumerate() {
+            let next = words.get(i + 1).map_or(to, |w| w.0);
+            match self.word(*word) {
+                "as" => {}
+                name if i > 0 && self.word(words[i - 1]) == "as" => alias = Some(name.to_string()),
+                _ => path.push(*word),
+            }
+            let after = self.text.get(word.1 as usize..next as usize);
+            for c in after.unwrap_or_default().chars() {
+                match c {
+                    '{' => outer.push(path.clone()),
+                    '*' => {
+                        let full = self.leads_to(&path, &module);
+                        self.imported.push(("*".to_string(), full));
+                        path = outer.last().cloned().unwrap_or_default();
+                    }
+                    ',' | '}' => {
+                        if path.len() > outer.last().map_or(0, Vec::len) {
+                            self.imports(&path, alias.take(), &module);
+                        }
+                        if c == '}' {
+                            outer.pop();
+                        }
+                        path = outer.last().cloned().unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !path.is_empty() {
+            self.imports(&path, alias, &module);
+        }
+    }
+
+    fn imports(&mut self, path: &[(u32, u32)], alias: Option<String>, module: &str) {
+        let full = self.leads_to(path, module);
+        let last = full.rsplit("::").next().unwrap_or(&full).to_string();
+        self.imported.push((alias.unwrap_or(last), full));
+    }
+
+    /// The full name that a path in `module` leads to, after noting its words.
+    fn leads_to(&mut self, path: &[(u32, u32)], module: &str) -> String {
+        let mut full = module.to_string();
+        let mut is_from_here = false;
+        for (i, at) in path.iter().enumerate() {
+            let word = self.word(*at);
+            match word {
+                "crate" => (full, is_from_here) = (String::new(), true),
+                "self" => is_from_here = true,
+                "super" => {
+                    full.truncate(full.rfind("::").unwrap_or(0));
+                    is_from_here = true;
+                }
+                _ => {
+                    let join = |of: &str| match of {
+                        "" => word.to_string(),
+                        of => format!("{of}::{word}"),
+                    };
+                    let inside = join(&full);
+                    let is_there = self.is_known(&inside) || self.sigs.has_module(&inside);
+                    full = match i == 0 && !is_from_here && !is_there {
+                        true => word.to_string(),
+                        false => inside,
+                    };
+                    let key = match self.is_known(&full) {
+                        true => self.key_of(&full),
+                        false if self.sigs.variant(&full).is_some() => self.key_of(&full),
+                        false if self.sigs.has_module(&full) => Key::Module(full.clone()),
+                        false => continue,
+                    };
+                    if let Some(at) = self.claim(word, at.0, at.1) {
+                        self.push(at, key, false, Short::No);
+                    }
+                }
+            }
+        }
+        full
+    }
+
+    /// `impl Name<T> {` is not in the tree, but names a type.
+    pub(super) fn heads(&mut self) {
+        for (from, to) in self.places_after("impl", '{') {
+            self.module = self.module_at(from).to_string();
             self.type_names.clear();
             self.types(from, to);
         }
     }
 
+    /// What stands between each `word` that starts a line, or its `pub`, and the next `end`.
+    fn places_after(&self, word: &str, end: char) -> Vec<(u32, u32)> {
+        let starts = |w: &&(u32, u32)| {
+            let line = self.text.get(..w.0 as usize)?.rsplit('\n').next()?;
+            let line = line.trim();
+            let is_first = line.is_empty() || line == "pub" || line.starts_with("pub(");
+            (self.word(**w) == word && is_first).then_some(())
+        };
+        let found = self.words.iter().filter(|w| starts(w).is_some());
+        let until = |w: &(u32, u32)| {
+            let rest = self.text.get(w.1 as usize..)?;
+            Some((w.1, w.1 + rest.find(end).unwrap_or(0) as u32))
+        };
+        found.filter_map(until).collect()
+    }
+
     pub(super) fn item(&mut self, item: &'a Node) {
-        self.module = module_of(&item.val);
+        self.module = module_of(&item.val).to_string();
         self.scope.clear();
         self.type_names.clear();
         self.until = item.span.end;
@@ -434,7 +574,7 @@ impl<'a> Walker<'a> {
             self.types(written.span.start, written.span.end);
             if let Some(at) = found {
                 let ty = written.ty.get();
-                let ty = ty.map(|t| self.sigs.resolve_type(t, self.module, &[]));
+                let ty = ty.map(|t| self.sigs.resolve_type(t, &self.module, &[]));
                 let mut local = self.new_local(&p.val, at, ty, body.span.start);
                 local.is_param = true;
                 local.mutable = p.kind == Kind::ParamMut;
@@ -617,7 +757,7 @@ impl<'a> Walker<'a> {
                 if is_builtin(written) {
                     return Some(written.to_string());
                 }
-                let found = self.sigs.find_function(written, self.module);
+                let found = self.sigs.find_function(written, &self.module);
                 found.map(|(f, _)| f)
             });
             if let Some(full) = full {
@@ -634,7 +774,7 @@ impl<'a> Walker<'a> {
         let owner = match is_tuple(&n.val) {
             true => None,
             false => target_of(n).map(str::to_string).or_else(|| {
-                let found = self.sigs.find_type(&n.val, self.module);
+                let found = self.sigs.find_type(&n.val, &self.module);
                 found.map(str::to_string)
             }),
         };

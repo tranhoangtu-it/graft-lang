@@ -52,7 +52,7 @@ const FOREIGN: &[(&str, &str)] = &[
     ),
     (
         "mod",
-        "a module is a file: put this into `name.gft` beside `main.gft`, and what it declares is called `name::..` elsewhere",
+        "a module is written `mod name { .. }`, or it is a file `name.gft` beside `main.gft`; what it declares is called `name::..` elsewhere",
     ),
     ("static", "write `const NAME: type = value;`; there are no global variables"),
     ("type", "there are no type aliases; declare a `struct` or an `enum`"),

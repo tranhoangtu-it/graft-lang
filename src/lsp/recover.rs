@@ -9,18 +9,49 @@ use crate::parser::parse_all;
 /// How often a file is parsed again before what is left of it is given up.
 const MAX_ROUNDS: usize = 24;
 
-/// Where the items start: the lines that begin with the word of a declaration.
+/// Where the items start: the lines that begin with the word of a declaration. In a module
+/// inside of the file they are indented, and the lines that open and close it are parts as well.
 fn starts(text: &str) -> Vec<usize> {
     const WORDS: [&str; 7] = ["fn ", "struct ", "enum ", "const ", "pub ", "impl", "#"];
     let mut at = 0;
     let mut found = vec![0];
+    // How far the lines are indented that open the modules around this one.
+    let mut modules: Vec<usize> = Vec::new();
     for line in text.split_inclusive('\n') {
-        if at > 0 && WORDS.iter().any(|w| line.starts_with(w)) {
-            found.push(at);
+        let inner = line.trim_start_matches([' ', '\t']);
+        let indent = line.len() - inner.len();
+        let is_module = opens_module(inner);
+        if modules.last() == Some(&indent) && inner.starts_with('}') {
+            modules.pop();
+            found.push(at + indent);
+        } else if modules.last().is_none_or(|m| indent > *m) && (indent == 0 || !modules.is_empty())
+        {
+            // What is inside of a function is indented further than what its module has.
+            let is_deeper = modules.last().is_some_and(|m| indent > m + 4);
+            let is_start = is_module || WORDS.iter().any(|w| inner.starts_with(w));
+            if at > 0 && is_start && !is_deeper {
+                found.push(at + indent);
+            }
+            if is_module && !is_deeper {
+                modules.push(indent);
+                found.push(at + line.len());
+            }
         }
         at += line.len();
     }
+    found.dedup();
     found
+}
+
+/// Whether a line is `mod name {`, with or without a `pub`.
+fn opens_module(line: &str) -> bool {
+    let line = line.trim_end();
+    let rest = match line.strip_prefix("pub") {
+        Some(rest) if rest.starts_with('(') => rest.split_once(')').map_or("", |(_, r)| r),
+        Some(rest) => rest,
+        None => line,
+    };
+    rest.trim_start().starts_with("mod ") && line.ends_with('{')
 }
 
 /// The part of a text with the item around `offset`.
@@ -138,5 +169,8 @@ mod tests {
         let text = "fn a() {\n    if {\n\nfn b() {}\n\nstruct C { x: i64 }\n";
         assert!(names(text).contains(&"b".to_string()), "{:?}", names(text));
         assert_eq!(names("fn a() {}\nfn ( {\nfn c() { \"ế\n}\n")[0], "a");
+        // One in a module leaves the others there.
+        let text = "fn a() {}\n\npub mod m {\n    pub fn b() {}\n\n    fn c() {\n        let x = ;\n    }\n\n    mod n {\n        fn d() {}\n    }\n}\n\nfn e() {}\n";
+        assert_eq!(names(text), ["a", "m::b", "m::c", "m::n::d", "e"]);
     }
 }

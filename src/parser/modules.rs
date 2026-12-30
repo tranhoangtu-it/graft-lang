@@ -126,7 +126,11 @@ fn has_modules(toks: &[Token]) -> bool {
             && begins_item(toks, at)
             && matches!(toks.get(at + 1).map(|t| &t.t), Some(T::Ident(_)))
             && toks.get(at + 2).is_some_and(|t| t.t == T::LBrace);
-        if let Some(end) = closing(toks, at + 2).filter(|_| is_one) {
+        if is_one {
+            // One that is not closed is told about later.
+            let Some(end) = closing(toks, at + 2) else {
+                return true;
+            };
             let inside = &toks[at + 3..end];
             if !(is_for_tests || is_word(toks.get(at + 1), "tests")) || has_modules(inside) {
                 return true;

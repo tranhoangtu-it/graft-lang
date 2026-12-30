@@ -57,6 +57,7 @@ pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use entries::made_entry;
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
+pub(crate) use nested::modules_in;
 pub(crate) use numbered::NUMBER;
 pub use settle::settle;
 pub(crate) use within::compared;
@@ -322,8 +323,9 @@ fn parse_with(
         match item {
             Ok(all) => {
                 let inner = mem::take(&mut p.hoisted);
-                let all = all.into_iter().chain(inner);
-                let all = all.map(|i| match &modules {
+                let inner = inner.into_iter().map(|i| (i.span.start, i));
+                let all = all.into_iter().map(|i| (at, i)).chain(inner);
+                let all = all.map(|(at, i)| match &modules {
                     Some(modules) => modules.place(i, at),
                     None => i,
                 });

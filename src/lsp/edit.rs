@@ -331,7 +331,10 @@ fn renamable(index: &Index, file: usize, offset: usize) -> Result<(Key, u32, u32
         .at(file, offset)
         .ok_or("there is no name here that can be changed")?;
     match &found.key {
-        Key::Module(_) => Err("a module is named by its file or folder".to_string()),
+        // One that stands in a file is declared there.
+        Key::Module(_) if !index.of_key(&found.key).any(|o| o.is_declaration) => {
+            Err("a module is named by its file or folder".to_string())
+        }
         Key::Builtin(name) => Err(format!("`{name}` is part of the language")),
         Key::Item(name) if name == "main" => Err("the program starts with `main`".to_string()),
         key if index.local(key).is_some_and(|l| l.name == "self") => {

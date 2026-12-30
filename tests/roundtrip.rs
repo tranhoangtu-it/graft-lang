@@ -834,7 +834,7 @@ fn the_lines_of_a_tree_are_those_of_its_text() {
             for item in &parsed.items {
                 let text = print_file(std::slice::from_ref(item), &[]);
                 let read = parse_file(&text, 0).expect("parses again").items;
-                graft::printer::number_lines(item);
+                graft::printer::number_lines(item, 0);
                 let (mut noted, mut there) = (Vec::new(), Vec::new());
                 lines(item, item.line.get(), &mut noted);
                 lines(&read[0], read[0].line.get(), &mut there);
