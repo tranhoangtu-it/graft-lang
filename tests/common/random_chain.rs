@@ -12,6 +12,7 @@ use super::random_program::Rng;
 /// Whether the tests expect compiled code to be right for chains that are used where they are
 /// made. To switch this on, a chain has to be one loop, or refused with E0408, unless nobody can
 /// tell the difference. That is not so yet: `.map(|x| 60 / x).next()` works out the whole list.
+/// It also puts chains over values of any type into the programs of `random_program.rs`.
 pub const DIRECT_CHAINS: bool = false;
 
 /// The same for chains that are kept in a variable, given back by a function or handed to one. To
@@ -27,6 +28,7 @@ pub const KEPT_CHAINS: bool = false;
 /// - `max`, `min` and their kin of a chain in a variable. `let m = it.map(f).max();` becomes the
 ///   value itself, and in Rust it is an `Option`.
 pub const ENDS_ARE_READ_RIGHT: bool = false;
+
 /// What a program does with its chains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
