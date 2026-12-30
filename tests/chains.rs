@@ -197,6 +197,7 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.id).next());",
         "let r: Vec<std::rc::Rc<Mark>> = vec![std::rc::Rc::new(Mark::new(1))]; r.last().unwrap().hit(); for m in r.iter().rev() { m.hit(); }",
         "let mut own = vec![Mark::new(7)]; let m = own.pop().unwrap(); m.hit();",
+        "let r: Vec<std::rc::Rc<Mark>> = vec![std::rc::Rc::new(Mark::new(1))]; let by: std::collections::HashMap<i32, std::rc::Rc<Mark>> = r.iter().map(|m| (m.id, m.clone())).collect(); by[&1].hit(); by.get(&1).unwrap().hit(); if let Some(m) = by.get(&1) { m.hits.set(3); } for m in by.values() { m.hit(); }",
     ];
     for fine in fine {
         assert_eq!(diag_codes(&body(fine)), Vec::<String>::new(), "{fine}");
