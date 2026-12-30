@@ -834,10 +834,24 @@ impl<'s> Checker<'s> {
         )
     }
 
+    /// What gives a value of its own where `n` gives an `option` with a place, and its type.
+    fn owned(n: &Node, got: Ty) -> Option<(Node, Ty)> {
+        let Ty::Named("option", [Ty::Ref(inner, true)]) = got else {
+            return None;
+        };
+        let call = Node::new(Kind::Call, ".owned", vec![n.clone()]);
+        Some((call, Ty::with_args("option", &[**inner])))
+    }
+
     /// The type of the current node is not the one its place calls for.
     fn mismatch(&mut self, cx: &Cx<'_>, n: &Node, want: Ty, got: Ty, what: &str) {
         let (want, got) = (cx.resolve(want), cx.resolve(got));
         let mut msg = format!("{what}: expected `{}`, found `{}`", want.name(), got.name());
+        if let Some(better) = Self::owned(n, got).filter(|(_, own)| *own == want) {
+            let fix = self.swap(cx, n, &better.0, "take a copy of what is lent".to_string());
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return;
+        }
         let holds = match got {
             Ty::Named("option" | "result", [inside, ..]) => {
                 *inside == want || matches!(inside, Ty::Infer(_))

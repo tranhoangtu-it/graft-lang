@@ -1,0 +1,19 @@
+i32 7
+text seven of 5
+a position
+bytes [1, 2]
+something
+something
+6 Some(7)
+i32 5
+circle 1
+square 2
+48 false
+1
+Some(2.0)
+got own
+no, Some(5)
+Some("circle") None "list"
+int float other
+Some(Hp(3)) hp
+Any { .. }

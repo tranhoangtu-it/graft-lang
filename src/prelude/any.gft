@@ -1,0 +1,47 @@
+// A value of any type, which is asked later what it is: `dyn Any`. The table that comes with one
+// has a number for the type it has at byte 24, see `lower/objects.rs`.
+trait Any {}
+
+struct TypeId {
+    id: i64,
+}
+
+// `TypeId::of::<T>()`
+fn type_id<T>() -> TypeId {
+    let like: vec<T> = [];
+    TypeId { id: __type_id(like) }
+}
+
+fn __type_in(x: &dyn Any) -> i64 {
+    __peek(__peek(__at(x) + 8) + 24)
+}
+
+fn type_id_of(x: &dyn Any) -> TypeId {
+    TypeId { id: __type_in(x) }
+}
+
+fn is_of<T>(x: &dyn Any) -> bool {
+    let like: vec<T> = [];
+    __type_in(x) == __type_id(like)
+}
+
+// The place of the value, if it is a `T`.
+fn downcast_ref<T>(x: &dyn Any) -> option<&mut T> {
+    let like: vec<T> = [];
+    if __type_in(x) == __type_id(like) { some(__own(__peek(__at(x)))) } else { none }
+}
+
+fn downcast_mut<T>(x: &mut dyn Any) -> option<&mut T> {
+    downcast_ref(x)
+}
+
+fn downcast<T>(x: dyn Any) -> result<T, dyn Any> {
+    if !is_of::<T>(&x) {
+        return err(x);
+    }
+    let at = __word(x);
+    __forget(x);
+    let value: T = __take_value(at);
+    __free(at);
+    ok(value)
+}

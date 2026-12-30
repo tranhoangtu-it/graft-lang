@@ -10,6 +10,14 @@ fn is_none<T>(o: &option<T>) -> bool {
     !is_some(o)
 }
 
+// A copy of what is in the place, if there is one.
+fn owned<T>(o: option<&mut T>) -> option<T> {
+    match o {
+        some(x) => some(clone(*x)),
+        none => none,
+    }
+}
+
 // The value inside; it is a mistake of the program if there is none.
 fn unwrap<T>(o: option<T>, __line: i64, __site: i64) -> T {
     match o {

@@ -16,7 +16,7 @@ use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Func, Stmt};
-use crate::traits::{DEBUG, DISPLAY};
+use crate::traits::{ANY, DEBUG, DISPLAY};
 use crate::types::Ty;
 
 /// Where the first words of a table are, in bytes.
@@ -35,7 +35,17 @@ pub(crate) enum Word {
 
 /// What stands for values that nobody can write.
 fn unwritten(of: Ty) -> Expr {
-    Expr::Text(of.name())
+    Expr::Text(match of {
+        ANY => "Any { .. }".to_string(),
+        of => of.name(),
+    })
+}
+
+/// The number by which a value of a `dyn Any` says of what type it is.
+pub(super) fn number_of(ty: Ty) -> i64 {
+    let mut hash = crate::hash::Hasher::new();
+    hash.write_str(&ty.name());
+    hash.finish() as i64
 }
 
 impl Lowerer<'_> {
@@ -91,6 +101,9 @@ impl Lowerer<'_> {
         let types = self.types;
         for inside in self.shown_ways(of) {
             words.push(Word::Code(self.need(Instance::Glue(Glue::Say(inside), ty))));
+        }
+        if of == ANY {
+            words.push(Word::Number(number_of(ty)));
         }
         for (_, method) in types.dispatched(of) {
             let Some((name, args)) = types.function_for(ty, &method.name, &[]) else {

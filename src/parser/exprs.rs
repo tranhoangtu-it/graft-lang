@@ -336,6 +336,7 @@ impl Parser {
                         },
                         _ => self.path("a field or a function")?,
                     };
+                    self.asks_for_text(&path)?;
                     let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
                         self.starts_over = starts_over;
@@ -446,6 +447,10 @@ impl Parser {
         self.gives_to_option = around;
         self.starts_over = starts_over;
         let end = end?;
+        kids = match self.asked_for_type(name, kids, types) {
+            Ok(asked) => return Ok(asked.at(self.span(start, end))),
+            Err(kids) => kids,
+        };
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         let says_own = kids.len() == 1 && self.beside.says.iter().any(|s| s == name);
         if is_place && kids.len() == 1 && habits::only_looks(name) && !says_own {
@@ -1048,6 +1053,9 @@ impl Parser {
             {
                 name = format!("{own}{rest}");
             }
+        }
+        if name.contains(['.', ':']) {
+            self.asks_for_text(&name)?;
         }
         let mut types = self.turbofish()?;
         // `Grid::new()` where `type Grid = Vec<Vec<char>>;`

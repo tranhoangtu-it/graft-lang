@@ -221,7 +221,8 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 34] = [
+const GUARDED: [(&str, &[&str]); 35] = [
+    ("std::TypeId", &["TypeId", "any::TypeId"]),
     (CONTROL_FLOW, &["ControlFlow", "ops::ControlFlow"]),
     ("std::Arguments", &["Arguments", "fmt::Arguments"]),
     ("std::DebugParts", &["DebugParts"]),

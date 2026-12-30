@@ -270,6 +270,11 @@ fn with_borrow_mut<T, R>(x: &refcell<T>, f: fn(&mut T) -> R) -> R {
 // The value is over here.
 fn drop<T>(x: T) {}
 
+// The value is over, and nothing that it does at its end is done.
+fn forget<T>(x: T) {
+    __forget(x);
+}
+
 // Values that come one by one, see `iter.gft`.
 struct iter<T> {
     rest: vec<T>,

@@ -7,7 +7,7 @@ use std::mem;
 
 use crate::ast::{is_value, Kind, Node, Span};
 use crate::lexer::{Token, T};
-use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
+use crate::traits::{ANY, DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
 use super::self_calls::{asked_in, name_traits, typed_self, Asked};
@@ -32,6 +32,8 @@ pub(super) struct Bounds {
     pub(super) traits: Vec<Node>,
     /// One that says nothing, since every type has it.
     of_every: Option<String>,
+    /// Whether `Any` is among them.
+    is_any: bool,
     /// It is what a value is turned into, `Into<i64>`, and not what the value is.
     pub(super) converts: bool,
     /// Whether it is an iterator, whose values are taken one after the other.
@@ -709,7 +711,17 @@ impl Parser {
         let generics = self.generics()?.map(without_bounds);
         let from = self.last_end;
         let above = match self.eat(&T::Colon)? {
-            true => self.bounds()?.traits,
+            true => {
+                let bounds = self.bounds()?;
+                let mut above = bounds.traits;
+                if bounds.is_any {
+                    let any =
+                        Node::new(Kind::Type, "Any", vec![]).at(self.span(from, self.last_end));
+                    any.ty.set(ANY);
+                    above.push(any);
+                }
+                above
+            }
             false => Vec::new(),
         };
         let above = Node::new(Kind::Bounds, "", above).at(self.span(from, self.last_end));
@@ -797,6 +809,7 @@ impl Parser {
         }
         let written = bounds.traits.iter().find_map(|t| t.ty.get());
         let every = bounds.of_every.clone();
+        let is_any = bounds.is_any;
         let own = bounds.own();
         if let (true, Some(params)) = (is_impl, &mut self.anonymous) {
             // `x: impl Shape` is `x: T` of a function with a type parameter `T: Shape`.
@@ -817,14 +830,12 @@ impl Parser {
             }
         }
         match (own.as_slice(), written) {
+            ([], _) if is_any => Ok(ANY),
             ([one], _) => Ok(one.ty.get().unwrap_or(DEBUG)),
             ([], Some(shown)) => Ok(shown),
             ([], None) => {
                 let name = every.unwrap_or_default();
-                let msg = match name.as_str() {
-                    "Any" => "what type a value has cannot be asked later, so there is no `dyn Any`; an `enum` holds one of several types, and `match` tells which".to_string(),
-                    _ => format!("`{name}` says nothing here, since every type has it; an `enum` holds a value of one of several types, and `<T>` after the name of a function takes any"),
-                };
+                let msg = format!("`{name}` says nothing here, since every type has it; an `enum` holds a value of one of several types, and `<T>` after the name of a function takes any");
                 self.err("E0005", msg)
             }
             (several, _) => {
@@ -939,6 +950,7 @@ impl Parser {
             // What a trait that builds on it can count on.
             "Error" => vec![DISPLAY, DEBUG],
             _ if EVERY_TYPE.contains(&name) || path.contains("::") => {
+                found.is_any |= name == "Any";
                 found.of_every = Some(name.to_string());
                 vec![]
             }

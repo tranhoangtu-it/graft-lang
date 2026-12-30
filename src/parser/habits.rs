@@ -343,6 +343,9 @@ pub(super) fn is_iterator(name: &str) -> bool {
 /// `std::mem::size_of::<T>()` for a type whose size is the same everywhere: that number. How a
 /// type of the program lies in memory is not as in Rust.
 pub(super) fn size_of(name: &str, types: &[Ty]) -> Option<Node> {
+    if let ("TypeId::of" | "any::TypeId::of" | "std::any::TypeId::of", [ty]) = (name, types) {
+        return Some(call(&format!("type_id::<{}>", ty.name()), vec![]));
+    }
     if !matches!(
         short(name),
         "size_of" | "mem::size_of" | "std::mem::size_of"
@@ -665,7 +668,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             args.insert(0, first);
             return Ok(method(last, args, &[]));
         }
-        ("mem", "replace", 2) | ("mem", "take" | "drop", 1) => last,
+        ("mem", "replace", 2) | ("mem", "take" | "drop" | "forget", 1) => last,
         ("cmp", "max_by", 3) => "std::max_of_by",
         ("cmp", "min_by", 3) => "std::min_of_by",
         ("cmp", "max_by_key", 3) => "std::max_of_by_key",
@@ -694,6 +697,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             }
         }
         ("env", "args", 0) => "all_args",
+        ("Any" | "any::Any", "type_id", 1) => "type_id_of",
         (of, ..) if LIBRARY_TYPES.contains(&of) => return Ok(call(name, args)),
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),

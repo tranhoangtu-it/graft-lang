@@ -2,6 +2,7 @@
 //! next one that starts a line is read again: one precise error for each, and none that
 //! only follows from another.
 
+mod any;
 mod as_str;
 mod bounds;
 mod changes;
@@ -293,12 +294,21 @@ fn parse_with(
     if errors.is_empty() && !beside.library {
         errors = read_as_rust(&mut toks);
     }
+    let mut gives_itself = Vec::new();
+    if errors.is_empty() && !beside.library {
+        match any::take_out(&mut toks) {
+            Ok(names) => gives_itself = names,
+            Err(wrong) => errors.push(wrong),
+        }
+    }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
         return Err(errors);
     }
     let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
+    p.gives_itself = gives_itself;
+    p.asks_types = src.contains("TypeId");
     p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
     p.keeps_stars = beside.stars;
     p.counts_owners = src.contains("strong_count");
@@ -625,6 +635,10 @@ struct Parser {
     converted: Vec<String>,
     /// Something is read of which only its use says the type, so that it matters what is said.
     asks_for_kinds: bool,
+    /// The functions of traits that gave a value as a `dyn Any`, see `any.rs`.
+    gives_itself: Vec<String>,
+    /// Whether the file says `TypeId`.
+    asks_types: bool,
     /// The structs with such a field, by name.
     sized: HashMap<String, lengths::Sized>,
     /// The variables with such a length that the function begins with.
@@ -742,6 +756,8 @@ impl Parser {
             named_lengths: Vec::new(),
             converted: Vec::new(),
             asks_for_kinds: false,
+            gives_itself: Vec::new(),
+            asks_types: false,
             sized: HashMap::new(),
             asked: Vec::new(),
             told: HashMap::new(),
@@ -791,6 +807,8 @@ impl Parser {
             streams: mem::take(&mut self.streams),
             keeps_stars: self.keeps_stars,
             asks_for_kinds: self.asks_for_kinds,
+            gives_itself: mem::take(&mut self.gives_itself),
+            asks_types: self.asks_types,
             has_entries: self.has_entries,
             counts_owners: self.counts_owners,
             imported: mem::take(&mut self.imported),

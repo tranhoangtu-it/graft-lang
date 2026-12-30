@@ -1,0 +1,7 @@
+[Circle { radius: 1.0 }, Circle { radius: 3.0 }]
+4
+Some(Circle { radius: 1.0 })
+3
+2 sq
+Some(Circle { radius: 1.0 }) Some(2.0)
+sq

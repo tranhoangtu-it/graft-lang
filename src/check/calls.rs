@@ -1418,18 +1418,49 @@ impl<'s> Checker<'s> {
         }
         for a in &args {
             if let ty @ (Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)) = cx.resolve(*a) {
-                if self.takes_places(&callee.full, ty) {
+                // `list.iter().find_map(|x| x.downcast_ref::<T>())`: the place of what was found
+                // is in the list, unless that was made for the call.
+                let of = if n.kids[0].kind == Kind::Ref {
+                    &n.kids[0].kids[0]
+                } else {
+                    &n.kids[0]
+                };
+                let stays = matches!(of.kind, Kind::Var | Kind::Field | Kind::Index);
+                let is_found =
+                    callee.full == "std::vec::find_map" && matches!(ty, Ty::Ref(_, true));
+                if self.takes_places(&callee.full, ty) || is_found && stays {
                     continue;
                 }
                 let msg = format!(
                     "`{name}` works on any type of value, but not on the borrowed list `{}`; `clone` makes a `vec` of it",
                     ty.name()
                 );
-                self.error(cx, "E0401", n, msg, None);
+                let fix = self.with_copies(n, cx);
+                self.error(cx, "E0401", n, msg, fix);
             }
         }
         let ret = self.sigs.filled(cx.resolve(ret), &[], &[]);
         Some(Self::given_back(ret, sig.never, cx))
+    }
+
+    /// The call with a function that gives copies, where it gives places: a list cannot hold
+    /// `x.downcast_ref::<T>()` of each of its elements.
+    fn with_copies(&self, n: &Node, cx: &Cx<'_>) -> Option<crate::diag::Fix> {
+        let at = n.kids.iter().position(|k| k.kind == Kind::Lambda)?;
+        let mut better = n.clone();
+        let body = better.kids[at].kids.last_mut()?;
+        let last = body.kids.last_mut()?;
+        let value = match last.kind {
+            Kind::Return | Kind::ExprStmt => last.kids.first_mut()?,
+            _ => last,
+        };
+        let copy = match cx.resolve(value.ty.get()?) {
+            Ty::Ref(_, true) => Node::new(Kind::Call, "clone", vec![value.clone()]),
+            got => Self::owned(value, got)?.0,
+        };
+        *value = copy;
+        let how = "take copies of what is lent".to_string();
+        Some(self.swap(cx, n, &better, how))
     }
 
     /// Whether a lambda ends with a call of a function of the program that gives an `option`.

@@ -600,7 +600,7 @@ impl<'s> Checker<'s> {
             // The word a value of one word is, whatever its type; where a value that
             // was borrowed to be changed lies; the bytes from one element of a list
             // to the next.
-            "__word" | "__at" | "__stride" | "__hash" => {
+            "__word" | "__at" | "__stride" | "__type_id" | "__hash" => {
                 self.lend(n, 0, None, cx);
                 Ty::I64
             }
