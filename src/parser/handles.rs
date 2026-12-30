@@ -33,13 +33,14 @@ const GIVES: [&str; 18] = [
 ];
 
 /// What can be imported by its last name and is called by that.
-const IMPORTED: [(&str, &str); 6] = [
+const IMPORTED: [(&str, &str); 7] = [
     ("spawn", "thread::spawn"),
     ("scope", "thread::scope"),
     ("yield_now", "thread::yield_now"),
     ("available_parallelism", "thread::available_parallelism"),
     ("channel", "mpsc::channel"),
     ("sync_channel", "mpsc::sync_channel"),
+    ("swap", "exchange"),
 ];
 
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.

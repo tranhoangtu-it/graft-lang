@@ -16,7 +16,7 @@ use crate::names;
 use crate::template;
 use crate::types::is_tuple;
 
-use super::{changes, habits, targets};
+use super::{changes, habits, scopes, targets};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
@@ -46,12 +46,20 @@ pub(super) fn settle_blocks(item: &mut Node) {
             if is_static(item) && settle_value(&mut item.kids[3]) {
                 return;
             }
-            let cursors = cursors(&item.kids[3]);
-            if cursors.iter().any(|(_, how)| how == "&mut") {
-                let is_one = |name: &str| cursors.iter().any(|(n, how)| n == name && how == "&mut");
-                targets::tuples_of_targets(&mut item.kids[3], &is_one);
+            let body = &mut item.kids[3];
+            if has_targets(body) {
+                scopes::told_apart(body);
+                let cursors = cursors(body);
+                if cursors.iter().any(|(_, how)| how == "&mut") {
+                    let is_one =
+                        |name: &str| cursors.iter().any(|(n, how)| n == name && how == "&mut");
+                    targets::tuples_of_targets(body, &is_one);
+                }
+                copy_kept(body, &cursors);
+                scopes::together(body);
+            } else {
+                copy_kept(body, &[]);
             }
-            copy_kept(&mut item.kids[3], &cursors);
             let returns = !gives_nothing(item);
             let tail = if returns { Tail::Return } else { Tail::Nobody };
             block(&mut item.kids[3], tail);
@@ -100,6 +108,13 @@ fn lends(n: &Node) -> Option<&str> {
         Kind::Arm | Kind::Block => n.kids.last().and_then(lends),
         _ => None,
     }
+}
+
+/// Whether a variable gets a place that is lent, so that it may be one of those that `cursors`
+/// finds.
+fn has_targets(n: &Node) -> bool {
+    matches!(n.kind, Kind::LetMut | Kind::Assign) && n.kids.last().and_then(lends).is_some()
+        || n.kids.iter().any(has_targets)
 }
 
 /// The variables that stand for one place after the other, and how: `let mut at = &list;`

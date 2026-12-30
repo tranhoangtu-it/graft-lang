@@ -19,6 +19,7 @@ mod modules;
 mod numbered;
 mod operators;
 mod patterns;
+mod scopes;
 mod settle;
 mod sockets;
 mod statics;
@@ -394,14 +395,10 @@ struct Parser {
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
-    /// The variables of the current function that stand for a place and can stand for another
-    /// one later, `let mut at = &mut list;`, and how: `&mut` or `&`.
-    cursors: Vec<(String, &'static str)>,
+    /// The variables in scope that are references, and those that hide one.
+    known: Vec<scopes::Known>,
     /// The parameters of the function whose head was read last that are `mut x: &T`.
     retargeted: Vec<targets::Own>,
-    /// The variables of the current function that are a `&mut`, with the type of what is there
-    /// if a parameter says so.
-    lent: Vec<(String, Option<Ty>)>,
     /// The functions of the file that return a `&mut`.
     lenders: Vec<String>,
     /// The fields of the structs of the file.
@@ -506,9 +503,8 @@ impl Parser {
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
-            cursors: Vec::new(),
+            known: Vec::new(),
             retargeted: Vec::new(),
-            lent: Vec::new(),
             lenders: Vec::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),

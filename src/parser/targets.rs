@@ -10,7 +10,7 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 use crate::types::Ty;
 
-use super::{habits, Parser, R};
+use super::{habits, scopes, Parser, R};
 
 /// A parameter `mut x: &T`.
 pub(super) struct Own {
@@ -146,42 +146,43 @@ pub(super) fn tuples_of_targets(n: &mut Node, is_one: &dyn Fn(&str) -> bool) {
 }
 
 impl Parser {
-    /// How the variable stands for places, if it is one that can come to stand for another.
-    pub(super) fn cursor(&self, name: &str) -> Option<&'static str> {
-        let mut known = self.cursors.iter().rev();
-        known.find(|(n, _)| n == name).map(|(_, how)| *how)
-    }
-
     /// The value of `let mut name = value;`: with a variable that is a `&mut` it is that place
     /// if the new variable gets another one later or `*name` is changed. Otherwise it can be a
-    /// copy of what is there.
-    pub(super) fn moves_from(&self, name: &str, value: Node) -> Node {
-        let is_lent = |n: &str| self.lent.iter().rev().find(|(own, _)| own == n);
-        let Some((_, ty)) = is_lent(&value.val).filter(|_| value.kind == Kind::Var) else {
+    /// copy of what is there. `*value`, for which `is_there` stands, always is one, and says so
+    /// where the variable alone would be the place.
+    pub(super) fn moves_from(&self, name: &str, value: Node, is_there: bool) -> Node {
+        let var = match value.kind {
+            Kind::Unary if value.val == "*" => &value.kids[0],
+            _ => &value,
+        };
+        let known = self.lent_as(&var.val);
+        let Some(ty) = known.filter(|_| var.kind == Kind::Var) else {
             return value;
         };
-        let rest = &self.toks[self.pos..];
-        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
-        let rest = &rest[..end];
-        let changes_target = rest.windows(3).any(|w| match [&w[0].t, &w[1].t, &w[2].t] {
+        let is_lent = |n: &str| self.lent_as(n).is_some();
+        let pieces = self.meant_later(name);
+        let mut threes = pieces.iter().flat_map(|piece| piece.windows(3));
+        let changes_target = threes.any(|w| match [&w[0].t, &w[1].t, &w[2].t] {
             [T::Ident(n), T::Assign, T::Amp] => n == name,
-            [T::Ident(n), T::Assign, T::Ident(other)] => n == name && is_lent(other).is_some(),
+            [T::Ident(n), T::Assign, T::Ident(other)] => n == name && is_lent(other),
             [T::Amp, T::Mut, T::Ident(n)] => n == name,
             _ => false,
         });
         let is_place = match ty {
-            Some(ty) if is_plain(*ty) => self.is_changed_there(name),
+            Some(ty) if is_plain(ty) => self.is_changed_there(name),
             _ => changes_target || self.is_changed_there(name),
         };
-        match is_place {
-            true => as_places(value, "&mut"),
-            false => value,
+        let span = value.span;
+        match (is_place, is_there) {
+            (false, _) => value,
+            (true, true) => Node::new(Kind::Call, "clone", vec![value]).at(span),
+            (true, false) => as_places(value, "&mut"),
         }
     }
 
     /// The names with a `*` before them in `(*a, *b) = ..`, if that comes next.
     pub(super) fn starred_in_tuple(&self) -> Vec<String> {
-        if *self.peek() != T::LParen || self.cursors.is_empty() {
+        if *self.peek() != T::LParen || self.known.is_empty() {
             return Vec::new();
         }
         let places = self
@@ -225,6 +226,7 @@ impl Parser {
         });
         Ok(Some(all_at_once(all.collect(), span)))
     }
+
     /// `let (mut a, mut b) = (&mut x, &mut y);` as one `let` for each, so that they are
     /// variables like others that stand for places. `None` for anything else.
     pub(super) fn targets_apart(
@@ -253,12 +255,12 @@ impl Parser {
         }
         let each = parts.iter().zip(values).map(|(part, v)| {
             let (name, is_mut) = crate::names::variable(part);
-            if is_place(v) {
-                self.lent.push((name.to_string(), None));
-                if is_mut {
-                    self.cursors.push((name.to_string(), "&mut"));
-                }
-            }
+            let is_lent = is_place(v);
+            self.declares_name(
+                name,
+                is_lent.then_some(None),
+                (is_lent && is_mut).then_some("&mut"),
+            );
             let kind = if is_mut { Kind::LetMut } else { Kind::Let };
             let ty = Node::new(Kind::Type, "_", vec![]).at(v.span);
             Node::new(kind, name, vec![ty, v.clone()]).at(span)
@@ -268,25 +270,50 @@ impl Parser {
         Some(each)
     }
 
+    /// Whether `self = &self;` or `self = &mut self;` comes next. After a `let mut` that is how
+    /// the variable is written that `own_target` makes for a `mut self: &Self`.
+    pub(super) fn is_self_again(&self) -> bool {
+        let ahead = self.toks[self.pos..].iter().take(6).map(|t| &t.t);
+        let ahead: Vec<&T> = ahead.collect();
+        let is_self = |t: &T| matches!(t, T::Ident(w) if w == "self");
+        match ahead.as_slice() {
+            [own, T::Assign, T::Amp, T::Mut, of, T::Semi]
+            | [own, T::Assign, T::Amp, of, T::Semi, ..] => is_self(own) && is_self(of),
+            _ => false,
+        }
+    }
+
+    /// Whether a call of `name` is one of `std::mem::swap`, and not of a function that the
+    /// program has itself.
+    pub(super) fn is_swap(&self, name: &str) -> bool {
+        matches!(name, "std::mem::swap" | "core::mem::swap" | "mem::swap")
+            || name == "swap" && self.imported.contains(&"swap")
+    }
+
     /// `std::mem::swap(&mut a, &mut b)` for two such variables.
-    pub(super) fn targets_swapped(&self, args: &[Node], span: Span) -> Option<Node> {
-        let is_one = |n: &Node| {
-            n.kind == Kind::Ref
-                && n.val == "&mut"
-                && n.kids[0].kind == Kind::Var
-                && self.cursor(&n.kids[0].val) == Some("&mut")
+    pub(super) fn targets_swapped(&self, args: &[Node], span: Span) -> R<Option<Node>> {
+        let lent = |n: &Node| {
+            let is_lent = n.kind == Kind::Ref && n.val == "&mut";
+            is_lent.then(|| n.kids[0].clone())
         };
-        let [a, b] = args else {
-            return None;
+        let is_one = |n: &Node| n.kind == Kind::Var && self.cursor(&n.val) == Some("&mut");
+        let [Some(own), Some(other)] = [args.first(), args.get(1)].map(|n| n.and_then(lent)) else {
+            return Ok(None);
         };
-        let (own, other) = (a.kids.first()?.clone(), b.kids.first()?.clone());
-        (is_one(a) && is_one(b)).then(|| {
-            let gets = Gets::Target;
-            all_at_once(
-                vec![(own.clone(), other.clone(), gets), (other, own, gets)],
-                span,
-            )
-        })
+        match (is_one(&own), is_one(&other)) {
+            (true, true) => {
+                let gets = Gets::Target;
+                let both = vec![(own.clone(), other.clone(), gets), (other, own, gets)];
+                Ok(Some(all_at_once(both, span)))
+            }
+            // `std::mem::swap(&mut a, &mut { next })`: what has no name cannot be a `&mut` here.
+            (true, false) | (false, true) if !habits::is_place(&own) || !habits::is_place(&other) => {
+                let name = if is_one(&own) { own.val } else { other.val };
+                let msg = format!("`{name}` is a `&mut` and changes places only with another variable that is one; give it another place by an assignment, `{name} = &mut place;`");
+                self.err("E0002", msg)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `std::mem::replace(&mut a, place)` and `std::mem::take(&mut a)` for such a variable give
@@ -309,12 +336,20 @@ impl Parser {
     fn gets_another(&self, name: &str) -> (bool, bool) {
         let end = super::traits::closing(&self.toks, self.pos);
         let body = self.toks.get(self.pos..end).unwrap_or_default();
+        let pieces = scopes::meant(body, name).into_iter();
+        pieces.fold((false, false), |(assigned, lent), piece| {
+            let (also_assigned, also_lent) = self.gets_another_in(piece, name);
+            (assigned || also_assigned, lent || also_lent)
+        })
+    }
+
+    fn gets_another_in(&self, body: &[crate::lexer::Token], name: &str) -> (bool, bool) {
         let is_it = |t: &T| matches!(t, T::Ident(n) if n == name);
         let ends = |t: &T| matches!(t, T::Comma | T::RParen);
         let (mut assigned, mut lent) = (false, false);
         for (i, w) in body.windows(4).enumerate() {
             let [a, b, c, d] = [&w[0].t, &w[1].t, &w[2].t, &w[3].t];
-            assigned |= *a != T::Star && is_it(b) && *c == T::Assign;
+            assigned |= !matches!(a, T::Star | T::Let | T::Mut) && is_it(b) && *c == T::Assign;
             lent |= *a == T::Amp && *b == T::Mut && is_it(c) && ends(d);
             // `(a, b) = (b, a);`
             let starts = matches!(a, T::Semi | T::LBrace | T::RBrace) && *b == T::LParen;
@@ -353,11 +388,12 @@ impl Parser {
     /// parameters that get another target in it.
     pub(super) fn own_targets(&mut self, params: &Node) -> Vec<Node> {
         let mut own = Vec::new();
-        let lent = params.kids.iter().filter_map(|p| match p.kids[0].ty.get() {
-            Some(Ty::Ref(inner, true)) => Some((p.val.clone(), Some(*inner))),
-            _ => None,
-        });
-        self.lent = lent.collect();
+        self.known.clear();
+        for p in &params.kids {
+            if let Some(Ty::Ref(inner, true)) = p.kids[0].ty.get() {
+                self.declares_name(&p.val, Some(Some(*inner)), None);
+            }
+        }
         for p in std::mem::take(&mut self.retargeted) {
             own.extend(self.own_target(p));
         }
@@ -414,7 +450,7 @@ impl Parser {
         };
         let value = match how {
             Some(how) => {
-                self.cursors.push((p.name.clone(), how));
+                self.declares_name(&p.name, self.lent_as(&p.name), Some(how));
                 Node::new(Kind::Ref, how, vec![var])
             }
             None => Node::new(Kind::Call, "clone", vec![var]),

@@ -662,6 +662,8 @@ impl Parser {
             // The value says what it returns.
             self.ty()?;
         }
+        let known = self.known.len();
+        kids.iter().for_each(|p| self.hides(&p.val));
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
@@ -691,6 +693,7 @@ impl Parser {
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
         self.returned = returned;
+        self.known.truncate(known);
         self.lambdas -= 1;
         let end = body.span.end;
         kids.push(body);
@@ -825,8 +828,8 @@ impl Parser {
                     Err(args) => args,
                 };
                 self.not_a_target(&name, &args)?;
-                if name.rsplit("::").next() == Some("swap") {
-                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end)) {
+                if self.is_swap(&name) {
+                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end))? {
                         self.tails = true;
                         return Ok(swapped);
                     }
