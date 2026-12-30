@@ -1,6 +1,8 @@
-"""Writes the answers in `hyperbolic.txt`: `python hyperbolic.py <cases per function> <seed>`.
+"""Writes the answers in `hyperbolic.txt`: `python hyperbolic.py <cases per function> <seed>`,
+and with `ranges` before the two numbers those in `hyperbolic_ranges.txt`, so many for each range.
 
-Every line is `name x answer`, the numbers as the 64 bits they are stored as. The
+Every line is `name x answer`, the numbers as the 64 bits they are stored as; for a range its
+number follows. The
 answers are worked out with 100 digits, so that 60 are left where two numbers take each
 other away, and then rounded once: they are the closest numbers there are. A name that
 ends in `32` is the function of `f32`: `x` is an `f32` and the answer the closest one.
@@ -96,7 +98,57 @@ def closest_short(answer):
     return min(beside, key=lambda c: abs(D(c) - answer))
 
 
+FUNCTIONS = {
+    "sinh": sinh,
+    "cosh": cosh,
+    "tanh": tanh,
+    "exp_m1": exp_m1,
+    "ln_1p": ln_1p,
+    "asinh": asinh,
+    "acosh": acosh,
+    "atanh": atanh,
+}
+
+# Where a function is worked out in another way than before, and where something no longer
+# counts beside the rest, such as e^-x beside e^x. A term too few or a constant with a wrong
+# digit shows there first and nowhere else. Below and above each there is a range. The last ones
+# of `sinh` and `cosh` are far behind their end.
+TURNS = {
+    "sinh": [2.0**-27, 2.0**-12, 2.0**-8, 1.0, 18.72, 25.0, 512.0, 6000.0],
+    "cosh": [2.0**-27, 2.0**-12, 2.0**-8, 1.0, 18.72, 25.0, 512.0, 6000.0],
+    "tanh": [2.0**-27, 2.0**-24, 2.0**-12, 2.0**-9, 2.0**-6, 1.0, 18.72, 20.0],
+    "exp_m1": [2.0**-54, 2.0**-27, 2.0**-9, 2.0**-6, 1.0, 37.0, 512.0],
+    "ln_1p": [2.0**-54, 2.0**-27, 2.0**-20, 2.0**-12, 0.5, 1.0, 2.0**27, 2.0**53],
+    "asinh": [2.0**-26, 2.0**-12, 2.0**-6, 1.0, 2.0**27, 2.0**30],
+    "acosh": [1 + 2.0**-26, 1 + 2.0**-12, 1.25, 2.0, 2.0**27, 2.0**30],
+    "atanh": [2.0**-27, 2.0**-12, 2.0**-6, 0.5, 1 - 2.0**-12, 1 - 2.0**-26],
+}
+
+
+def ranges(count, rng):
+    number = 0
+    for name, turns in TURNS.items():
+        for turn in turns:
+            # What `acosh` and `atanh` take away from their argument says how large the range is.
+            size = {"acosh": turn - 1, "atanh": min(turn, 1 - turn)}.get(name, turn)
+            sizes = [size, -size] if name in ("exp_m1", "ln_1p") else [size]
+            for at in sizes:
+                middle = turn if at > 0 else -turn
+                for low, high in ((middle - at * 0.4, middle), (middle, middle + at * 0.4)):
+                    if name == "ln_1p" and min(low, high) <= -1:
+                        continue
+                    number += 1
+                    for _ in range(count):
+                        x = rng.uniform(low, high)
+                        if name not in ("exp_m1", "ln_1p", "acosh"):
+                            x *= rng.choice([-1, 1])
+                        answer = float(FUNCTIONS[name](D(x)))
+                        print(name, bits(x), bits(answer), number)
+
+
 def main():
+    if sys.argv[1] == "ranges":
+        return ranges(int(sys.argv[2]), random.Random(int(sys.argv[3])))
     count, rng = int(sys.argv[1]), random.Random(int(sys.argv[2]))
     lines = []
 

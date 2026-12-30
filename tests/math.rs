@@ -124,6 +124,9 @@ fn special_numbers_give_what_they_give_elsewhere() {
 
 const HYPERBOLIC: &str = include_str!("math/hyperbolic.gft");
 const HYPERBOLIC_ANSWERS: &str = include_str!("math/hyperbolic.txt");
+/// Answers on both sides of every place where a function goes over to another formula, or
+/// where a part of one no longer counts, with the number of the range each is from.
+const HYPERBOLIC_RANGES: &str = include_str!("math/hyperbolic_ranges.txt");
 /// What Rust gives on Windows and on Linux (see `math/rust_hyperbolic.rs`).
 const HYPERBOLIC_RUST: [&str; 2] = [
     include_str!("math/rust_hyperbolic_windows.txt"),
@@ -170,19 +173,25 @@ fn hyperbolic_distance(name: &str, a: f64, b: f64) -> i64 {
     (place(a) - place(b)).abs() / step
 }
 
-#[test]
-fn hyperbolic_results_are_the_closest_number_or_the_one_beside_it() {
-    let cases = hyperbolic_lines(HYPERBOLIC_ANSWERS);
-    let got = hyperbolic_results("hyperbolic", HYPERBOLIC_ANSWERS);
-    let mut per_function: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for (&(name, x, answer), &result) in cases.iter().zip(&got) {
+/// How many of the results for one function, and in one range if the lines tell them apart,
+/// there are, and how many of them are not the closest number but the one beside it. No result
+/// may be further off than that.
+fn hyperbolic_counts<'a>(tag: &str, answers: &'a str) -> BTreeMap<(&'a str, &'a str), [usize; 2]> {
+    let ranges = answers.lines().map(|line| line.split(' ').nth(3));
+    let cases = hyperbolic_lines(answers);
+    let mut counts: BTreeMap<_, [usize; 2]> = BTreeMap::new();
+    for ((&(name, x, answer), result), range) in cases
+        .iter()
+        .zip(hyperbolic_results(tag, answers))
+        .zip(ranges)
+    {
         let x = f64::from_bits(x as u64);
-        let count = per_function.entry(name).or_default();
-        count.0 += 1;
+        let [all, beside] = counts.entry((name, range.unwrap_or_default())).or_default();
+        *all += 1;
         if result.to_bits() == answer.to_bits() {
             continue;
         }
-        count.1 += 1;
+        *beside += 1;
         // Beside an answer that is infinite or zero there is no number that will do.
         let is_number = answer.is_finite() && answer != 0.0 && result.is_finite();
         assert!(is_number, "{name}({x:e}) is {result:e}, not {answer:e}");
@@ -192,11 +201,29 @@ fn hyperbolic_results_are_the_closest_number_or_the_one_beside_it() {
             "{name}({x:e}) is {result:e}, {off} from {answer:e}"
         );
     }
+    counts
+}
+
+#[test]
+fn hyperbolic_results_are_the_closest_number_or_the_one_beside_it() {
+    let per_function = hyperbolic_counts("hyperbolic", HYPERBOLIC_ANSWERS);
     assert_eq!(per_function.len(), 16);
-    for (name, (count, beside)) in per_function {
+    for ((name, _), [count, beside]) in per_function {
         assert!(count >= 50, "{name} has {count} cases");
         // Nearly all are the closest number itself.
         assert!(beside * 100 <= count, "{name}: {beside} of {count}");
+    }
+}
+
+#[test]
+fn hyperbolic_functions_keep_their_digits_where_one_formula_ends_and_the_next_begins() {
+    let per_range = hyperbolic_counts("hyperbolic-ranges", HYPERBOLIC_RANGES);
+    assert_eq!(per_range.len(), 138);
+    for ((name, range), [count, beside]) in per_range {
+        assert_eq!(count, 32);
+        // A wrong digit in a formula shows as many results beside the closest number long before
+        // one of them is further off.
+        assert!(beside <= 1, "{name}, range {range}: {beside} of {count}");
     }
 }
 
