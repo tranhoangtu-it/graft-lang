@@ -215,10 +215,22 @@ impl Evaluator<'_> {
             _ => match name.rsplit_once("::") {
                 Some((owner, variant)) => match self.sigs.find_type(owner, self.module) {
                     Some(owner) => format!("{owner}::{variant}"),
-                    None => name.to_string(),
+                    None => self.numbered(name),
                 },
-                None => name.to_string(),
+                None => self.numbered(name),
             },
+        }
+    }
+
+    /// `Money` of `struct Money(i64);` is the only variant there is.
+    fn numbered(&self, name: &str) -> String {
+        let of = self.sigs.find_type(name, self.module);
+        let def = of.and_then(|of| self.sigs.type_def(of));
+        match (of, def.map(|d| (d.is_enum, &d.members[..]))) {
+            (Some(of), Some((true, [only]))) if only.name == last_part(of) => {
+                format!("{of}::{}", only.name)
+            }
+            _ => name.to_string(),
         }
     }
 

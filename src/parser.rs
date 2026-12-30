@@ -31,6 +31,7 @@ mod modules;
 mod nested;
 mod numbered;
 mod operators;
+mod own_constants;
 mod own_names;
 mod patterns;
 mod said;
@@ -43,6 +44,7 @@ mod stmts;
 mod streams;
 mod targets;
 mod traits;
+mod type_params;
 mod types;
 mod within;
 
@@ -133,6 +135,10 @@ pub struct Beside {
     pub library: bool,
     /// What other files declare and pass on, if a `use` needs it.
     pub(crate) names: Arc<FarNames>,
+    /// The constants whose value a function works out, and those of them that a type with type
+    /// parameters has one of for each of its types, see `own_constants.rs`.
+    pub statics: Vec<String>,
+    pub typed_statics: Vec<String>,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -179,6 +185,12 @@ impl Beside {
         self.stars = self.stars || handles::has_star(item);
         self.maps = self.maps || maps::has_map(item);
         match item.kind {
+            Kind::Fn if crate::ast::is_static(item) => {
+                self.statics.push(item.val.clone());
+                if !crate::ast::type_params(item).is_empty() {
+                    self.typed_statics.push(item.val.clone());
+                }
+            }
             Kind::Fn => {
                 self.next |= own == "next";
                 if !crate::ast::type_params(item).is_empty() {
@@ -378,6 +390,7 @@ fn parse_with(
     if module.is_empty() {
         exit_code::started(&mut items);
     }
+    own_constants::follow(&mut items, &p.beside.statics);
     number_lines(src, &items);
     let mut end_comments = p.take_spaced_comments();
     if end_comments.last().is_some_and(|c| c == EMPTY_LINE) {
@@ -657,6 +670,17 @@ struct Parser {
     taken_from: Vec<(String, bool)>,
     /// The constants that are whole numbers, with their values.
     counts: Vec<(String, i128)>,
+    /// The constants that have to do with the type parameters of their type, see
+    /// `own_constants.rs`.
+    with_types: HashSet<String>,
+    /// What type parameters are if nothing is written, and the types that an `impl` gives to a
+    /// trait, see `type_params.rs`.
+    defaults: type_params::AllDefaults,
+    /// The types that say so far what the sum or the product of several is.
+    totals: Vec<String>,
+    given: Vec<type_params::Given>,
+    /// The traits that nothing but functions have, by name.
+    by_functions: HashMap<String, type_params::OfFunctions>,
     /// The variables that are ranges whose ends the text says, each with the token its function
     /// ends before and how many numbers there are.
     far: Vec<(String, usize, i128)>,
@@ -790,6 +814,11 @@ impl Parser {
             iterators: Vec::new(),
             taken_from: Vec::new(),
             counts: Vec::new(),
+            with_types: HashSet::new(),
+            defaults: HashMap::new(),
+            totals: Vec::new(),
+            by_functions: HashMap::new(),
+            given: Vec::new(),
             far: Vec::new(),
             lazy: Vec::new(),
             conversions: HashMap::new(),
@@ -840,6 +869,11 @@ impl Parser {
             aliases: mem::take(&mut self.aliases),
             aliased_arrays: mem::take(&mut self.aliased_arrays),
             counts: mem::take(&mut self.counts),
+            with_types: mem::take(&mut self.with_types),
+            defaults: mem::take(&mut self.defaults),
+            totals: mem::take(&mut self.totals),
+            by_functions: mem::take(&mut self.by_functions),
+            given: mem::take(&mut self.given),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),

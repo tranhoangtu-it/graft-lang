@@ -6,6 +6,7 @@ use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
+use crate::projected::{following, follows, plain, plain_trait, what_is_said};
 use crate::streams::{is_of_streams, BUF_READ, READ, WRITE};
 use crate::suggest::closest;
 use crate::traits::{NUMERIC, SELF};
@@ -14,6 +15,9 @@ use crate::types::{Ty, BUILTIN_TYPES};
 use super::context::{Cx, Promise};
 use super::types::Position;
 use super::Checker;
+
+/// The functions of a type of the program that operators call.
+const CALCULATING: [&str; 6] = ["add", "sub", "mul", "div", "rem", "neg"];
 
 /// Why a type does not have a trait.
 struct Lack {
@@ -100,8 +104,8 @@ impl Checker<'_> {
         }
         if let Some(def) = self.sigs.trait_def(name) {
             let takes = def.generics.len();
-            if takes != args.len() {
-                let given = args.len();
+            let given = plain(args).len();
+            if takes != given {
                 let msg = format!("trait `{name}` takes {takes} type argument(s), found {given}");
                 self.error(cx, "E0505", n, msg, None);
                 return false;
@@ -181,10 +185,12 @@ impl Checker<'_> {
             return true;
         }
         let (want, got) = (cx.resolve(want), cx.resolve(got));
-        let is_value = !matches!(
-            got,
-            Ty::Unit | Ty::Fn(..) | Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)
-        );
+        let is_function = matches!(got, Ty::Fn(..)) && self.sigs.has_functions_for(want);
+        let is_value = is_function
+            || !matches!(
+                got,
+                Ty::Unit | Ty::Fn(..) | Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)
+            );
         if !matches!(want, Ty::Dyn(..)) || !is_value {
             return false;
         }
@@ -246,12 +252,20 @@ impl Checker<'_> {
         if of == NUMERIC && !matches!(ty, Ty::Infer(_) | Ty::Param(_)) {
             let msg = || {
                 Lack::new(format!(
-                    "a function that calculates with values of any type takes numbers, not `{}`; write one for that type",
+                    "a function that calculates with values of any type takes numbers and types with functions such as `add`, not `{}`",
                     ty.name()
                 ))
             };
+            // A type of the program that has functions for operators can be calculated with too.
+            let has = |f: &&str| self.sigs.has_own(ty, f);
+            let is_own = matches!(ty, Ty::Named(name, _) if !BUILTIN_TYPES.contains(&name));
             let is_number = ty.is_whole() || ty.has_point() || ty.is_wide();
-            return is_number.then_some(()).ok_or_else(msg);
+            if is_own {
+                self.implied
+                    .extend(CALCULATING.iter().map(|f| f.to_string()));
+            }
+            let is_fine = is_number || is_own && CALCULATING.iter().any(has);
+            return is_fine.then_some(()).ok_or_else(msg);
         }
         let known: Vec<Ty> = match ty {
             Ty::Infer(_) => return Ok(()),
@@ -264,7 +278,8 @@ impl Checker<'_> {
         };
         let mut known = known.into_iter().flat_map(|t| self.sigs.lineage(t));
         // Every type has those.
-        if known.any(|t| cx.unify(t, of)) || matches!(of, Ty::Dyn("Display" | "Debug", _)) {
+        let is_it = |t: Ty, cx: &mut Cx<'_>| cx.unify(plain_trait(t), plain_trait(of));
+        if known.any(|t| is_it(t, cx)) || matches!(of, Ty::Dyn("Display" | "Debug", _)) {
             return Ok(());
         }
         let Ty::Dyn(name, _) = of else {
@@ -295,6 +310,9 @@ impl Checker<'_> {
     fn functions_of_trait(&mut self, ty: Ty, of: Ty, cx: &mut Cx<'_>) -> Result<(), Lack> {
         let sigs = self.sigs;
         for part in sigs.lineage(of) {
+            if part == NUMERIC {
+                self.has_trait(ty, NUMERIC, cx)?;
+            }
             let Ty::Dyn(owner, args) = part else {
                 continue;
             };
@@ -304,7 +322,8 @@ impl Checker<'_> {
             let name = last_part(owner);
             let missing = def.consts.iter().find(|(c, _)| {
                 let own = sigs.own_name(ty, c);
-                own.is_none_or(|full| sigs.constant(&full).is_none())
+                let is_static = |full: &str| sigs.function(full).is_some_and(|f| f.is_static);
+                own.is_none_or(|full| sigs.constant(&full).is_none() && !is_static(&full))
             });
             if let Some((c, _)) = missing {
                 return Err(Lack::new(format!(
@@ -328,34 +347,63 @@ impl Checker<'_> {
                     listed(&missing)
                 )));
             }
-            for m in &def.methods {
+            // `T: Shape<Unit = Meters>`
+            for (own, is) in args.iter().filter_map(|a| what_is_said(*a)) {
+                let has = sigs.filled(following(ty, own), &[], &[]);
+                if !cx.unify(is, has) {
+                    return Err(Lack::new(format!(
+                        "`{own}` of the trait `{name}` is `{}` for `{}`, and here it has to be `{}`",
+                        has.name(),
+                        ty.name(),
+                        cx.resolve(is).name()
+                    )));
+                }
+            }
+            // What a type parameter of the trait is one function says, and another needs to know:
+            // `fn insert(&mut self, x: E)` before `fn get(&self, id: E::Id)`.
+            let again = args.iter().any(|t| cx.resolve(*t).is_open());
+            let first = def.methods.iter().filter(|_| again);
+            for (m, is_first) in first
+                .map(|m| (m, true))
+                .chain(def.methods.iter().map(|m| (m, false)))
+            {
                 let Some((full, has)) = own(&m.name) else {
                     continue;
                 };
                 let of_type: Vec<Ty> = has.generics.iter().map(|_| cx.fresh()).collect();
                 let mut asked = vec![ty];
-                asked.extend(args);
+                asked.extend(plain(args));
                 asked.extend(m.sig.generics.iter().skip(asked.len()).map(|_| cx.fresh()));
                 let fill = |t: &Ty| t.subst(&has.generics, &of_type);
                 // What `Self::Out` is, the function itself says.
-                let want = |t: &Ty| sigs.filled(*t, &m.sig.generics, &asked);
+                let want = |t: &Ty, cx: &Cx<'_>| {
+                    let asked: Vec<Ty> = asked.iter().map(|t| cx.resolve(*t)).collect();
+                    sigs.filled(*t, &m.sig.generics, &asked)
+                };
+                let is_unknown = |t: Ty| {
+                    t.any(&mut |t| matches!(t, Ty::Named(name, [Ty::Infer(_)]) if follows(name)))
+                };
                 let mut types = m.sig.params.iter().chain([&m.sig.ret]);
                 let mut given = has.params.iter().chain([&has.ret]);
                 let fits = has.params.len() == m.sig.params.len()
                     && types.all(|t| {
                         given.next().is_some_and(|g| {
                             let has = sigs.filled(cx.resolve(fill(g)), &[], &[]);
-                            cx.unify(want(t), has)
+                            let want = want(t, cx);
+                            is_unknown(want) || cx.unify(want, has)
                         })
                     });
                 if !fits {
                     let written = |params: &[Ty], ret: Ty| Ty::Fn(Ty::leak_all(params), ret.leak());
-                    let asked: Vec<Ty> = m.sig.params.iter().map(want).collect();
+                    let asked: Vec<Ty> = m.sig.params.iter().map(|t| want(t, cx)).collect();
                     return Err(Lack::new(format!(
                         "`{full}` is a `{}`, and the trait `{name}` asks for a `{}`",
                         written(&has.params, has.ret).name(),
-                        written(&asked, want(&m.sig.ret)).name()
+                        written(&asked, want(&m.sig.ret, cx)).name()
                     )));
+                }
+                if is_first {
+                    continue;
                 }
                 let missing = has.effects.iter().find(|e| !m.sig.effects.contains(e));
                 if let Some(effect) = missing {
@@ -497,13 +545,14 @@ impl Checker<'_> {
     /// Reports a value that is to be written out and has something inside whose trait does not
     /// say how.
     pub(super) fn can_be_shown(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
-        let Some(Ty::Dyn(name, _)) = self.sigs.unwritten(ty) else {
-            return true;
+        let msg = match self.sigs.unwritten(ty) {
+            Some(Ty::Dyn(name, _)) => {
+                let name = last_part(name);
+                format!("a `dyn {name}` cannot be printed, since its trait does not say so; declare `trait {name}: Display` or `trait {name}: Debug`")
+            }
+            Some(_) => "`{:?}` of a `PhantomData` writes the whole path of a type, which a program here does not know; write an `impl fmt::Debug` for the type that has it, or print its other fields".to_string(),
+            None => return true,
         };
-        let name = last_part(name);
-        let msg = format!(
-            "a `dyn {name}` cannot be printed, since its trait does not say so; declare `trait {name}: Display` or `trait {name}: Debug`"
-        );
         self.error(cx, "E0207", n, msg, None);
         false
     }

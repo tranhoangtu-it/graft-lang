@@ -412,7 +412,7 @@ fn label_end(src: &str, start: usize, last: Option<&T>) -> Option<usize> {
     let end = start + 1 + size;
     let follows = matches!(
         last,
-        Some(T::Break | T::Continue | T::Amp | T::Lt | T::Comma | T::Plus)
+        Some(T::Break | T::Continue | T::Amp | T::Lt | T::Comma | T::Plus | T::Colon)
     );
     (follows || src[next_token(src, end)..].starts_with(':')).then_some(end)
 }

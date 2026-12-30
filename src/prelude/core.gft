@@ -87,6 +87,11 @@ enum Reverse<T> {
     Reverse(T),
 }
 
+// Holds nothing and says that its owner has to do with a `T`.
+enum PhantomData<T> {
+    PhantomData,
+}
+
 // The heap of Rust, from which the greatest value comes out first.
 struct BinaryHeap<T> {
     items: heap<Reverse<T>>,

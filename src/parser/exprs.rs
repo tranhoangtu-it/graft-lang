@@ -1015,6 +1015,25 @@ impl Parser {
             Ty::Named(own, _) if library_name(*of).is_none() => Some(owner_name(own)),
             of => library_name(*of),
         });
+        let of_self = name.starts_with("Self::");
+        // `Self::Weight::default()`
+        let of_given = name.rsplit_once("::").and_then(|(of, last)| {
+            let of = of.starts_with("Self::").then(|| self.aliased(of, &[]))??;
+            Some((of, last.to_string()))
+        });
+        if let Some((of, last)) = of_given {
+            name = match (library_name(of), of) {
+                (Some(_), _) if last == "default" && *self.peek() == T::LParen => {
+                    self.arguments(&mut Vec::new())?;
+                    let span = self.span(s, self.last_end);
+                    let name = format!("empty::<{}>", of.name());
+                    return Ok(Node::new(Kind::Call, name, vec![]).at(span));
+                }
+                (Some(own), _) => format!("{own}::{last}"),
+                (_, Ty::Named(own, _)) => format!("{}::{last}", owner_name(own)),
+                _ => name,
+            };
+        }
         if let Some(own) = owner {
             if let Some(rest) = name
                 .strip_prefix("Self")
@@ -1080,6 +1099,9 @@ impl Parser {
             name = whole.clone();
         }
         if *self.peek() != T::LParen {
+            if let Some(constant) = self.constant_of_type(&name, &types, of_self) {
+                return Ok(Node::new(Kind::Var, constant, vec![]).at(self.span(s, e)));
+            }
             let of_handle = self.shared_path(&name);
             if let Some(function) =
                 of_handle.or_else(|| habits::function_path(&name, &types, self.asks_for_kinds))
@@ -1091,6 +1113,10 @@ impl Parser {
         match self.peek() {
             T::LParen => {
                 if let Some((receiver, function)) = name.rsplit_once('.') {
+                    // `Fixed::<8>::ONE.to_f64()`
+                    if let Some(of) = self.constant_of_type(receiver, &types, of_self) {
+                        return self.method(var(self, &of), function, &[], e);
+                    }
                     let receiver = var(self, receiver);
                     return self.method(receiver, function, &types, e);
                 }
@@ -1425,7 +1451,7 @@ pub(super) fn field(base: Node, path: &str) -> Node {
 }
 
 /// A name with the types that are written after it: `make::<Dog>`.
-fn typed(name: &str, types: &[Ty]) -> String {
+pub(super) fn typed(name: &str, types: &[Ty]) -> String {
     let all: Vec<String> = types.iter().map(|t| t.name()).collect();
     format!("{name}::<{}>", all.join(", "))
 }

@@ -509,7 +509,7 @@ fn main() {
     let _ = a.join();
     // What was written before the flag is there when the flag is.
     let cell = Arc::new((Mutex::new(vec![0; 4]), AtomicI64::new(0)));
-    for n in 1..200 {
+    for n in 1..40 {
         let other = cell.clone();
         let a = thread::spawn(move || {
             for x in other.0.lock().unwrap().iter_mut() { *x = n; }

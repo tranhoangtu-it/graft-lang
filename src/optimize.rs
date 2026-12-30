@@ -268,6 +268,15 @@ fn calls(n: &Node, out: &mut Vec<&'static str>) {
     }
 }
 
+/// Whether an item has a type parameter that has to calculate, or is a trait of such.
+fn has_numbers(item: &Node) -> bool {
+    let is_one = |b: &Node| b.ty.get() == Some(crate::traits::NUMERIC);
+    let params = crate::ast::type_params(item);
+    let above = item.kids.first().filter(|_| item.kind == Kind::Trait);
+    let mut bounds = params.iter().chain(above).flat_map(|p| &p.kids);
+    bounds.any(is_one)
+}
+
 /// Which functions a chain of calls from `entry` can reach.
 fn reachable(items: &[Node], entry: &str) -> Vec<bool> {
     let mut reached = vec![false; items.len()];
@@ -285,7 +294,11 @@ fn reachable(items: &[Node], entry: &str) -> Vec<bool> {
     // The functions a trait asks for are found by the type of a value.
     let traits = items.iter().filter(|i| i.kind == Kind::Trait);
     let asked: HashSet<&str> = traits
-        .flat_map(|t| t.kids.iter().filter(|m| m.kind == Kind::Fn))
+        .flat_map(|t| {
+            t.kids
+                .iter()
+                .filter(|m| matches!(m.kind, Kind::Fn | Kind::Const))
+        })
         .map(|m| m.val.as_str())
         .collect();
     let is_asked = |name: &str| {
@@ -294,12 +307,23 @@ fn reachable(items: &[Node], entry: &str) -> Vec<bool> {
         let of_streams = matches!(last, "write" | "flush" | "read");
         own_part(name) != last && (asked.contains(last) || of_streams)
     };
-    let implied = index.iter().filter(|(n, _)| is_implied(n) || is_asked(n));
+    // An operator between two values of a type parameter calls the function of the type.
+    let calculates = items.iter().any(has_numbers);
+    let is_operator = |name: &str| calculates && crate::check::is_for_operator(last_part(name));
+    let implied = index
+        .iter()
+        .filter(|(n, _)| is_implied(n) || is_asked(n) || is_operator(n));
     pending.extend(implied.map(|(_, i)| *i));
     while let Some(i) = pending.pop() {
         if !std::mem::replace(&mut reached[i], true) {
             let mut names = Vec::new();
             calls(&items[i], &mut names);
+            if names.contains(&crate::check::MADE_FROM) {
+                // Which one it is follows from the type.
+                let makes = |n: &str| last_part(n) == "from" || last_part(n).starts_with("from_");
+                let all = index.iter().filter(|(n, _)| makes(n));
+                pending.extend(all.map(|(_, i)| *i));
+            }
             pending.extend(names.iter().filter_map(|n| index.get(n)));
         }
     }

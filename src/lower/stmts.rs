@@ -434,6 +434,12 @@ impl<'a> Lowerer<'a> {
         if check::assigns_itself(&s.kids[0]) {
             return self.run(&s.kids[0]);
         }
+        if let (Kind::Binary, Some(own)) = (s.kids[0].kind, s.kids[0].kids.first()) {
+            let is_own = own.kind == Kind::Var && own.val == s.val;
+            if is_own && self.calculated_in_place(&s.kids[0])? {
+                return Ok(());
+            }
+        }
         let ty = self.ty(s)?;
         if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
             if let (Some((at, _)), Some((part, alike))) =
@@ -532,6 +538,15 @@ impl<'a> Lowerer<'a> {
         };
         if check::assigns_itself(s) {
             return self.run(s);
+        }
+        if !s.val.is_empty() && !self.generics.is_empty() {
+            if self.calculated_in_place(s)? {
+                return Ok(());
+            }
+            if let Some(values) = self.calculated(s)? {
+                let ty = self.ty(target)?.target();
+                return self.store_place(target, ty, values);
+            }
         }
         // A call can give the place.
         let ty = self.ty(target)?.target();

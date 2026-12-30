@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use crate::ast::{is_value, Kind, Node};
+use crate::traits::FUNCTION;
 use crate::types::Ty;
 
 use super::binds::Source;
@@ -61,6 +62,7 @@ impl Checker<'_> {
         let in_scope = std::mem::take(&mut cx.in_scope);
         let (_, binds) = n.kids.split_last()?;
         let want = want.map(|t| cx.resolve(t));
+        let want = want.map(|t| self.as_function(t, cx).unwrap_or(t));
         // One that runs only once can be kept, and owns what it uses.
         let once = want.and_then(Ty::called_once);
         let expected = match once.or(want) {
@@ -440,6 +442,20 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// The type of the functions that have the trait `of`, as with
+    /// `impl<F: Fn(&str) -> bool> Rule for F`.
+    pub(super) fn as_function(&self, of: Ty, cx: &mut Cx<'_>) -> Option<Ty> {
+        if !matches!(of, Ty::Dyn(..)) || !self.sigs.has_functions_for(of) {
+            return None;
+        }
+        let (_, method) = self.sigs.dispatched(of).into_iter().next()?;
+        let key = format!("{FUNCTION}::{}", method.name);
+        let full = self.sigs.impls.get(&key)?.first()?;
+        let sig = self.sigs.function(full)?;
+        let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
+        Some(sig.params.first()?.target().subst(&sig.generics, &args))
+    }
+
     /// Whether a value of this type has a function in it.
     pub(super) fn has_function(&self, ty: Ty) -> bool {
         let mut seen: HashSet<&'static str> = HashSet::new();
@@ -448,6 +464,7 @@ impl Checker<'_> {
             let found = t.any(&mut |part| match part {
                 Ty::Fn(..) => true,
                 // Of any type that has the trait, so perhaps of one with a function in it.
+                Ty::Dyn(..) if self.sigs.has_functions_for(part) => true,
                 Ty::Dyn(..) => {
                     let mut types = self.sigs.types.values().flat_map(|def| &def.members);
                     types.any(|m| m.slots.iter().any(|s| has_plain(s.ty)))

@@ -117,6 +117,7 @@ impl Parser {
                     None => self.err("E0002", super::tuple_size(types.len())),
                 }
             }
+            T::Lt => self.type_of_trait(),
             _ => self.named_type(),
         }
     }
@@ -173,10 +174,18 @@ impl Parser {
             self.close_angle()?;
             return Ok(lent);
         }
-        let args = match self.eat(&T::Lt)? {
+        // `Error<<T as Entity>::Id>` has two in one token.
+        let is_double = *self.peek() == T::Shl;
+        if is_double {
+            let tok = &mut self.toks[self.pos];
+            tok.t = T::Lt;
+            tok.start += 1;
+        }
+        let args = match is_double || self.eat(&T::Lt)? {
             true => self.written_args()?,
             false => Vec::new(),
         };
+        let args = self.with_defaults(&name, args);
         if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
             return Ok(*of);
         }
@@ -196,6 +205,7 @@ impl Parser {
             false => habits::type_of(&name, &args),
         };
         if let Some(ty) = self.aliased(&name, &args).or_else(of_rust) {
+            let ty = self.with_given(ty);
             self.arrays.extend(entries::lengths(ty));
             self.of_iterator = self.iterators.contains(&name);
             return Ok(ty);

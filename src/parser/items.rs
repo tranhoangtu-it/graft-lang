@@ -102,8 +102,24 @@ impl Parser {
             }
             operand = trait_args.first().copied();
         }
-        for (name, bounds) in self.bounds_ahead()? {
-            add_bounds(&mut generics, &name, bounds);
+        for (name, mut bounds) in self.bounds_ahead()? {
+            match bounds.ty.take().filter(|_| !bounds.converts) {
+                // `where F: Fn(i64) -> bool` says what `F` is, also before it.
+                Some(is) => {
+                    generics.retain(|p| p.val != name);
+                    let known = |t: Ty| matches!(t, Ty::Named(n, []) if n == name).then_some(is);
+                    let meant = |t: Ty| t.map(&mut |t| known(t));
+                    if let Some(of) = ty.ty.get() {
+                        ty.ty.set(meant(of));
+                    }
+                    made_of = made_of.map(meant);
+                    operand = operand.map(meant);
+                    trait_args =
+                        Ty::leak_all(&trait_args.iter().map(|t| meant(*t)).collect::<Vec<_>>());
+                    self.aliases.insert(name, (vec![], is));
+                }
+                None => add_bounds(&mut generics, &name, bounds),
+            }
         }
         self.skip_where()?;
         let is_param = |name: &str| generics.iter().any(|g| g.val == name);
@@ -182,6 +198,14 @@ impl Parser {
         if of_trait != "Drop" && items.iter().any(|f| f.kind == Kind::Fn && is_end(f)) {
             let msg = "a function `drop` that takes nothing but `self` runs when a value goes away, and stands in `impl Drop for Name`; give this one another name";
             return self.err("E0009", msg.to_string());
+        }
+        // `impl<'a> Sum<&'a Money> for Money` beside `impl Sum for Money`: a list says neither.
+        if matches!(of_trait, "Sum" | "Product") && operand.is_none_or(|t| t.target() == of) {
+            let own = format!("{owner}::{of_trait}");
+            if self.totals.contains(&own) {
+                items.clear();
+            }
+            self.totals.push(own);
         }
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
         if let Some(from) = made_of {
@@ -325,6 +349,9 @@ impl Parser {
             }
             if *self.peek() == T::Const {
                 params.push(self.number_param()?);
+                if self.eat(&T::Assign)? && self.number_arg()?.is_none() {
+                    self.type_value()?;
+                }
                 if !self.eat(&T::Comma)? {
                     break;
                 }
@@ -338,6 +365,10 @@ impl Parser {
             if is.converts {
                 self.converted.push(name.clone());
             }
+            // What it is when nothing is written was read before.
+            if self.eat(&T::Assign)? {
+                self.type_value()?;
+            }
             // `E: Error` says no more than that there is a text for it.
             match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
@@ -348,6 +379,8 @@ impl Parser {
                     self.aliases.insert(name, (vec![], ty));
                 }
                 None => {
+                    // It hides a `type` of the file with this name.
+                    self.aliases.remove(&name);
                     let param = Node::new(Kind::TypeParam, name, is.own());
                     params.push(param.at(self.span(s, e)));
                 }
@@ -589,6 +622,11 @@ impl Parser {
     pub(super) fn name_of_type(&mut self) -> R<()> {
         let (start, _) = self.expect(T::Lt)?;
         let of = match (self.peek(), self.peek2()) {
+            // `<fn>::check`, a function for functions.
+            (T::Fn, T::Gt) => {
+                self.bump()?;
+                crate::traits::FUNCTION.to_string()
+            }
             // `vec` alone is no type.
             (T::Ident(w), T::Gt) if BUILTIN_TYPES.contains(&w.as_str()) => {
                 let name = format!("<{w}>");
@@ -657,6 +695,11 @@ impl Parser {
             self.bump()?;
         }
         let span = self.span(start, self.last_end);
+        // A function is handed over as it is.
+        let ty = match ty {
+            Ty::Ref(of @ Ty::Fn(..), false) => *of,
+            ty => ty,
+        };
         let node = Node::new(Kind::Type, ty.name(), vec![]).at(span);
         node.ty.set(ty);
         Ok(Some(Node::new(kind, "self", vec![node]).at(span)))
@@ -865,11 +908,29 @@ impl Parser {
         })
     }
 
+    /// The type parameters of a struct or an enum, without those whose bound says what they are,
+    /// between `<` and `>` or behind `where`.
+    fn generics_of_type(&mut self) -> R<Option<Node>> {
+        let mut generics = self.generics()?;
+        for (name, bounds) in self.bounds_ahead()? {
+            let is_function = |ty: &Ty| matches!(ty, Ty::Fn(..) | Ty::Named("once", _));
+            let Some(is) = bounds.ty.filter(is_function) else {
+                continue;
+            };
+            if let Some(all) = &mut generics {
+                all.kids.retain(|p| p.val != name);
+            }
+            self.aliases.insert(name, (vec![], is));
+        }
+        let generics = generics.filter(|all| !all.kids.is_empty());
+        Ok(generics.map(traits::without_bounds))
+    }
+
     /// `struct Name<T> { field: type, .. }`; the fields are `Param` nodes.
     fn struct_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Struct)?;
         let name = self.type_name("a struct name")?;
-        let generics = self.generics()?.map(traits::without_bounds);
+        let generics = self.generics_of_type()?;
         self.skip_where()?;
         self.ordered = false;
         if matches!(self.peek(), T::LParen | T::Semi) {
@@ -945,7 +1006,8 @@ impl Parser {
     fn enum_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Enum)?;
         let name = self.type_name("an enum name")?;
-        let generics = self.generics()?.map(traits::without_bounds);
+        let generics = self.generics_of_type()?;
+        self.skip_where()?;
         self.starts = false;
         self.first_variant = T::Eof;
         self.numbers.clear();
@@ -989,8 +1051,12 @@ impl Parser {
     fn const_item(&mut self) -> R<Node> {
         let (_, start, _) = self.bump()?;
         let (name, _, _) = self.function_name()?;
+        let generics = match *self.peek() == T::Lt {
+            true => self.generics()?.map_or(Vec::new(), |g| g.kids),
+            false => self.types_of_constant(&name),
+        };
         self.expect(T::Colon)?;
         let ty = self.type_node(super::statics::kept_type)?;
-        self.constant(start, name, ty)
+        self.constant(start, name, ty, generics)
     }
 }

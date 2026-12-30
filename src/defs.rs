@@ -605,7 +605,7 @@ impl Signatures {
             return None;
         }
         let owner = owner.trim_matches(['<', '>']);
-        let of = match BUILTIN_TYPES.contains(&owner) {
+        let of = match BUILTIN_TYPES.contains(&owner) || owner == "fn" {
             true => owner,
             false => self.find_type(owner, module)?,
         };
@@ -915,6 +915,9 @@ impl Signatures {
         found.or_else(|| {
             // `shapes::Square::name` that stands in another module than the type.
             let (of, last) = name.rsplit_once("::").filter(|_| !self.impls.is_empty())?;
+            if let Some(full) = self.for_library(name) {
+                return Some((full.to_string(), self.function(full)?));
+            }
             let of = self.find_type(of, module)?;
             let full = self.impls.get(&format!("<{of}>::{last}"))?.first()?;
             Some((full.clone(), self.function(full)?))
@@ -926,6 +929,18 @@ impl Signatures {
             .into_iter()
             .flatten()
             .find_map(|full| self.constant(&full).map(|c| (full, c)))
+            .or_else(|| {
+                let full = self.for_library(name)?;
+                Some((full.to_string(), self.constant(full)?))
+            })
+    }
+
+    /// What the program has for a type of the library: `<i32>::ONE` for `i32::ONE`.
+    fn for_library(&self, name: &str) -> Option<&str> {
+        let (of, last) = name.rsplit_once("::").filter(|_| !self.impls.is_empty())?;
+        let of = BUILTIN_TYPES.contains(&of).then_some(of)?;
+        let all = self.impls.get(&format!("<{of}>::{last}"))?;
+        all.first().map(String::as_str)
     }
 
     /// The full name of the type `name` means in `module`.
