@@ -1,0 +1,74 @@
+5
+make a
+make b
+a
+make a
+make b
+b
+make kept
+the end of parts
+drop kept
+drop a
+drop b
+drop a
+drop b
+--
+maybe
+result
+maybe
+result
+drop maybe
+nothing
+result
+--
+make left
+drop left
+make right
+drop right
+both
+make no
+drop no
+make yes
+drop yes
+true
+0
+1
+drop 2
+--
+use 1
+drop 1
+use 2
+drop 2
+drop 4
+drop 1
+true
+use 7
+drop 7
+use 8
+drop 8
+--
+1 one
+drop one
+drop 1
+2 two
+drop two
+drop 2
+1
+drop 1
+2
+drop 2
+--
+drop -2
+drop 3
+drop 1
+-2 is too small
+2 are fine
+drop 4
+drop 5
+--
+end
+drop 1
+drop 2
+drop 3
+drop 4
+drop result

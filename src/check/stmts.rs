@@ -294,6 +294,11 @@ impl<'s> Checker<'s> {
         } else {
             None
         };
+        // An array lies in the frame, where nobody frees what its elements own.
+        let want = want.map(|t| match t {
+            Ty::Arr(e, _) if self.sigs.is_owned(cx.resolve(*e)) => Ty::Vec(e),
+            t => t,
+        });
         Self::taken_over(s, cx);
         // A lambda in a variable looks at what is around it as long as it is needed.
         let is_lambda = s.kids[1].kind == Kind::Lambda && s.kind != Kind::LetTuple;
@@ -692,7 +697,11 @@ impl<'s> Checker<'s> {
     fn for_each<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
+        let since = cx.lent.len();
+        let start = cx.mark();
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let is_call = |n: &Node| n.kind == Kind::Call || lent && n.kids[0].kind == Kind::Call;
+        let used = start..if is_call(items) { cx.mark() } else { start };
         let looked = looked.map(|l| self.through(&s.kids[0], l, cx));
         if let Some(looked) = looked.as_ref().filter(|l| {
             let ty = cx.resolve(l.ty);
@@ -701,9 +710,15 @@ impl<'s> Checker<'s> {
             self.for_chain(s, looked.clone(), cx);
             return;
         }
-        let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let (mut first, mut second) = names::of_loop(&s.val);
         let mut position = None;
+        let apart = looked
+            .as_ref()
+            .and_then(|l| Some((l.clone(), self.goes_apart(l, lent, cx)?)));
+        if let Some((looked, types)) = apart {
+            return self.for_apart(s, &looked, types, cx);
+        }
+        let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let mut held = None;
         let mut taker = None;
         let (mut key_ty, mut value_ty) = (Some(LEN), None);
@@ -743,6 +758,26 @@ impl<'s> Checker<'s> {
         let scope = cx.scope.len();
         Self::enter_loop(cx);
         let holds = held.is_some();
+        let held_before = cx.held.len();
+        // A list of places keeps what these are in.
+        let elem = shape.as_ref().map(|(_, e)| cx.resolve(e.value));
+        if self.sigs.has_destructors() && elem.is_some_and(super::lending::has_place) {
+            let lent: Vec<(usize, String, bool)> = cx.lent[since..].to_vec();
+            for (var, path, mutable) in lent {
+                cx.held.push(Held {
+                    var,
+                    path,
+                    mutable,
+                    by: "the loop around this".to_string(),
+                    taker: None,
+                    names: None,
+                    depth: 0,
+                    since: 0,
+                    cursor: None,
+                    is_part: false,
+                });
+            }
+        }
         let items_var = shape.as_ref().and_then(|(l, _)| l.var());
         // The position, the key and the bytes of a string cannot be changed in any case.
         let is_list = shape.is_some_and(|(l, _)| {
@@ -777,11 +812,49 @@ impl<'s> Checker<'s> {
                 }
             }
         }
+        let inside = cx.mark();
+        self.child(s, 1, cx, Self::block);
+        self.note_changes(s, used, inside..cx.mark(), cx);
+        cx.scope.truncate(scope);
+        cx.held.truncate(held_before);
+        self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// The same for a collection that the loop takes over, one value after the other.
+    fn for_apart<'a>(
+        &mut self,
+        s: &'a Node,
+        looked: &Looked,
+        (key, value): (Ty, Ty),
+        cx: &mut Cx<'a>,
+    ) {
+        self.child(s, 0, cx, |c, x, cx| c.consume(x, looked, cx));
+        let is_map = matches!(cx.resolve(looked.ty), Ty::Named("map" | "BTreeMap", _));
+        let names = names::taken_apart(&s.val, is_map);
+        cx.note(s, value);
+        cx.note_target(s, APART, &[key]);
+        let before = cx.flow.clone();
+        let scope = cx.scope.len();
+        Self::enter_loop(cx);
+        let source = Source {
+            mutable: false,
+            decl: None,
+            lender: None,
+        };
+        if let Some(position) = names.position {
+            self.bind(position, Some(LEN), s, source, cx);
+        }
+        let one = match names.key {
+            Some(name) => {
+                self.bind(name, Some(key), s, source, cx);
+                Some(value)
+            }
+            None if is_map => Ty::tuple(&[key, value]),
+            None => Some(value),
+        };
+        self.bind(names.value, one, s, source, cx);
         self.child(s, 1, cx, Self::block);
         cx.scope.truncate(scope);
-        if holds {
-            cx.held.pop();
-        }
         self.leave_loop(&before, Some(before.clone()), cx);
     }
 
@@ -800,6 +873,59 @@ impl<'s> Checker<'s> {
             true => Ty::Ref(entry.leak(), false),
             false => entry,
         })
+    }
+
+    /// Whether what these fields of a value lead to owns something.
+    fn owns_at(&self, ty: Ty, path: &str) -> bool {
+        let mut ty = ty.target();
+        for field in path.split('.').filter(|f| !f.is_empty()) {
+            let part = match (ty, ty.tuple_parts()) {
+                (_, Some(parts)) => field
+                    .parse()
+                    .ok()
+                    .and_then(|i: usize| parts.get(i).copied()),
+                (Ty::Named(name, args), _) => self.sigs.type_def(name).and_then(|def| {
+                    let member = def.members.iter().find(|m| m.name == field)?;
+                    Some(member.slots.first()?.ty.subst(&def.generics, args))
+                }),
+                _ => None,
+            };
+            let Some(part) = part else {
+                return true;
+            };
+            ty = part.target();
+        }
+        self.sigs.is_owned(ty)
+    }
+
+    /// Notes a loop over a call that uses a variable which the rounds of the loop change.
+    fn note_changes(
+        &self,
+        s: &Node,
+        used: std::ops::Range<usize>,
+        inside: std::ops::Range<usize>,
+        cx: &mut Cx<'_>,
+    ) {
+        if used.is_empty() {
+            return;
+        }
+        let used = cx.logged(used);
+        let changes = cx.logged(inside);
+        // A number was read before the first round.
+        let is_owned = |a: &&super::context::Access| {
+            let ty = cx.vars[a.var].ty.map(|t| cx.resolve(t));
+            ty.is_none_or(|ty| self.owns_at(ty, &a.path))
+        };
+        let changes = changes.iter().filter(|a| a.write && a.taker.is_none());
+        let changes = changes.filter(is_owned);
+        let is_used = |a: &&super::context::Access| {
+            let mut all = used.iter();
+            all.any(|u| u.var == a.var && super::overlap(&u.path, &a.path))
+        };
+        let at = std::ptr::from_ref(s) as usize;
+        let places = changes.filter(is_used).map(|a| cx.named(a.var, &a.path));
+        let places: Vec<(usize, String)> = places.map(|place| (at, place)).collect();
+        cx.changed_by.extend(places);
     }
 
     /// The same for what gives its values one by one, and for a type of the program that says
@@ -903,7 +1029,9 @@ impl<'s> Checker<'s> {
         match ty {
             Ty::Vec(e) => {
                 let e = *e;
-                let taken = (own || on_the_spot) && self.sigs.is_owned(e);
+                // What was only made to be looked at goes when the loop is over, which shows.
+                let stays = lent && self.sigs.shows_end(e);
+                let taken = (own || on_the_spot && !stays) && self.sigs.is_owned(e);
                 Some(Elements {
                     key: LEN,
                     value: if taken { e } else { view(self, e) },
@@ -1004,6 +1132,10 @@ impl<'s> Checker<'s> {
 
 /// The note on a loop that takes over the list it goes through.
 pub(crate) const TAKEN: &str = "taken";
+
+/// The note on a loop that takes one value after the other out of what it takes over, which is
+/// no list. Nothing else has this name.
+pub(crate) const APART: &str = "taken apart";
 
 struct Elements {
     /// The position, or the key in a map.

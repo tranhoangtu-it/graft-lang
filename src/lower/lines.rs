@@ -81,7 +81,7 @@ impl<'a> Lowerer<'a> {
             }
             let mut line = l.read(found.part(inside.0, inside.1), noted)?;
             l.hold_all(&mut line);
-            l.declare_all(second, noted, line)?;
+            l.declare_given(second, noted, line)?;
             l.block(&s.kids[1])?;
             l.leave(mark)?;
             if !l.flow.stopped {

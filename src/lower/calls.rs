@@ -38,13 +38,24 @@ impl<'a> Lowerer<'a> {
         if self.sigs.function(name).is_none() {
             return self.special(n, last_part(name));
         }
+        // `write!(out, ..)` is a call of a function: what its text is made of stays until the
+        // statement is over.
+        const WRITES: [&str; 4] = [
+            "write_text",
+            "write_line",
+            "write_formatted",
+            "write_formatted_line",
+        ];
+        if self.types.has_destructors() && WRITES.contains(&last_part(name)) {
+            self.handed_on = n.kids.get(1);
+        }
         if let Some(function) = name.strip_prefix("std::iter::") {
             if check::chained(self.ty(n)?).is_some() {
                 return internal("a chain as a value");
             }
-            return self.chain_ends(n, function);
+            return self.with_zips(n, false, |s| s.chain_ends(n, function));
         }
-        if let Some(values) = self.in_order(n, name)? {
+        if let Some(values) = self.in_order(n)? {
             return Ok(values);
         }
         // A list that was made on the spot is nobody else's. One that a lock or a `RefCell`
@@ -377,8 +388,12 @@ impl<'a> Lowerer<'a> {
             params.any(|(p, a)| lent(p) && !self.outlives(a))
         });
         let (callee, mut args, ret) = self.prepared(e, name, types)?;
+        // What a function `drop` does shows whether it runs before the call or after it.
+        let types = self.types;
+        let shows = |v: usize| types.shows_end(self.vars[v].ty) && self.is_full(v);
         let stays = !args.back.is_empty()
             || (borrows && self.frees(0))
+            || (0..self.vars.len()).any(shows)
             || args.words.iter().any(|w| self.in_frame(w));
         if stays {
             let mut values = self.invoke(callee, args, ret)?;
@@ -410,7 +425,24 @@ impl<'a> Lowerer<'a> {
 
     // ---- what the compiler knows by name ------------------------------------
 
+    /// What `println!(..)`, `format!(..)` and `assert!(..)` make to look at is gone when they are
+    /// done: these macros of Rust have a statement of their own inside.
     fn special(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+        let is_macro = matches!(
+            name,
+            "print" | "eprint" | "print_text" | "format" | "assert" | "assert_eq"
+        );
+        let is_handed_on = self.handed_on.take().is_some_and(|t| std::ptr::eq(t, n));
+        if !is_macro || is_handed_on || !self.types.has_destructors() {
+            return self.known_by_name(n, name);
+        }
+        let mark = self.vars.len();
+        let mut values = self.known_by_name(n, name)?;
+        self.leave_with(mark, &mut values)?;
+        Ok(values)
+    }
+
+    fn known_by_name(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
         let first = n.kids.first();
         let arg = || first.ok_or_else(|| format!("internal error: `{name}` of nothing"));
         match name {
@@ -420,6 +452,7 @@ impl<'a> Lowerer<'a> {
                 self.say("__complain", text, owned);
             }
             "print_text" => {
+                self.handed_on = first;
                 let text = self.lend(arg()?, Ty::String)?;
                 let call = self.runtime("__print_text", vec![text]);
                 self.out.push(Stmt::Do(call));
@@ -435,13 +468,19 @@ impl<'a> Lowerer<'a> {
             }
             "assert" => self.assert(n)?,
             "assert_eq" => self.assert_eq(n)?,
-            check::SAME => {
+            check::SAME | check::LOOKED_AT => {
                 let value = arg()?;
                 return self.value_of(value, self.ty(value)?);
             }
-            "len" => return Ok(vec![self.length(arg()?)?]),
+            "len" => return Ok(vec![self.length(n)?]),
             "clone" => {
                 let spot = self.spot(arg()?)?;
+                // Another word for a place that was lent.
+                if let ty @ Ty::Ref(..) = self.ty(n)? {
+                    if !matches!(spot.ty, Ty::Ref(..)) {
+                        return Ok(vec![self.word_of(spot.place, ty)?]);
+                    }
+                }
                 return self.clone_of(spot.ty, spot.place);
             }
             _ if check::number_type(name).is_some() => {
@@ -545,9 +584,25 @@ impl<'a> Lowerer<'a> {
         Expr::Get(at)
     }
 
-    fn length(&mut self, a: &'a Node) -> R<Expr> {
-        if self.is_chain(a)? {
-            return self.count_of(a);
+    fn length(&mut self, n: &'a Node) -> R<Expr> {
+        let Some(mut a) = n.kids.first() else {
+            return internal("the length of nothing");
+        };
+        // Rust knows it without calling the functions of a chain, and `count` calls them.
+        if n.val == ".len" && !self.sigs.runtime {
+            a = check::counted(a);
+            if check::is_measured(a, self.sigs) {
+                let mark = self.vars.len();
+                let lazy = self.with_zips(a, false, |s| s.open(a))?;
+                let mut size = [self.known_size(&lazy)?];
+                self.chain_is_over(mark, &mut size)?;
+                let [size] = size;
+                return Ok(size);
+            }
+        }
+        let is_told = !self.sigs.runtime && check::come_in_turn(a, self.sigs);
+        if self.is_chain(a)? || is_told || self.ends_one_by_one(a) {
+            return self.with_zips(a, false, |s| s.count_of(a));
         }
         let spot = self.spot(a)?;
         if let Ty::Arr(_, len) = spot.ty {

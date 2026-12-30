@@ -253,3 +253,17 @@ fn range_after_through<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site
     __btree_ends(from, to, false);
     __btree_set_part(s, __btree_cut(s.items, from, true), __btree_cut(s.items, to, true))
 }
+
+// A list of the places of all values, for a loop that only looks at them.
+fn all_seen<T>(s: &BTreeSet<T>) -> vec<&mut T> {
+    let out = __new_list(s.size, 8);
+    let mut count = 0;
+    for c in 0..len(s.items) {
+        for i in 0..len(s.items[c]) {
+            count += 1;
+            __poke(out + 8 * count, __element(s.items[c], i));
+        }
+    }
+    __poke(out, count);
+    __own(out)
+}

@@ -28,13 +28,17 @@ mod literals;
 mod lost;
 mod matches;
 mod objects;
+mod one_owner;
 mod operators;
 mod places;
+mod plain;
 mod rust_kinds;
 mod short_floats;
 mod special;
 mod stmts;
+mod taken_over;
 mod threads;
+mod turns;
 mod types;
 mod unkinded;
 mod unseen;
@@ -61,7 +65,7 @@ use types::Position;
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
-pub(crate) use conversions::{ANY_ERROR, SAME};
+pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, SAME};
 pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
@@ -69,9 +73,15 @@ pub(crate) use lending::OF_PARTS;
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
+pub(crate) use plain::tells_all;
 pub(crate) use rust_kinds::takes_limit;
 pub(crate) use special::{number_type, raw_op};
-pub(crate) use stmts::TAKEN;
+pub(crate) use stmts::{APART, TAKEN};
+pub(crate) use taken_over::ends_one_by_one;
+pub(crate) use turns::{
+    come_in_turn, counted, counting, in_chain, in_turn, is_loud, is_measured, nested, shows,
+    without_seen,
+};
 pub(crate) use unseen::Program;
 pub(crate) use wide::number;
 
@@ -662,12 +672,13 @@ impl<'s> Checker<'s> {
         if self.diags.len() == before {
             self.check_generator(f, &cx);
             self.chains_in_place(f, &cx);
-            if cx.has_acting {
+            if cx.calls_for_each {
                 self.chains_in_order(f, &cx);
             }
             if cx.has_unseen || cx.has_values && self.program.makes_cells() {
                 self.changes_in_copies(f, &cx);
             }
+            self.copies_of_one(f, &cx);
         }
         self.check_frame_size(f);
         self.check_own_clone(f, first);

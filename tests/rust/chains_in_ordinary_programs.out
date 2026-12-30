@@ -1,0 +1,63 @@
+price 0
+price 1
+price 0
+price 1
+price 2
+Some(1) None
+i0
+i1
+["0 3", "1 4"] 4
+f1
+f5
+b
+f9
+c
+["b", "c"]
+Some(22) None
+skip 1.5
+skip 2.5
+map 2.5
+map 3.5
+["<2.5>", "<3.5>"]
+see "x"
+see "z"
+see "y"
+Some("z")
+Ok([[1, 2], [3, 4]]) Err("x: invalid digit found in string")
+15
+h
+1
+e
+2
+l
+l
+o
+3
+row 2
+x1
+x2
+even 2
+row 2
+x3
+x4
+row 2
+x5
+x6
+k9
+k15
+k21
+k27
+[9, 21]
+g1
+g2
+g3
+3
+[3]
+j10
+j20
+j21
+[(1, [10]), (2, [20, 21])]
+a=1
+b
+c=3
+Some("3")

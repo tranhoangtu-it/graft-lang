@@ -1,0 +1,68 @@
+f10
+f20
+f20
+[10, 20, 20]
+o1
+f10
+f20
+o2
+f20
+f40
+Some(40)
+k2
+t10
+last20
+t20
+last40
+t1
+t2
+last4
+t3
+k4
+t10
+last40
+[20, 40, 4, 40]
+got -1
+got -2
+ca
+cb
+cc
+cd
+["b!", "c!", "d!"]
+da
+db
+dc
+dd
+Some("d")
+i0
+i1
+i2
+i0
+i1
+Some("x")
+a1
+b1
+a1
+b2
+a1
+b3
+Some((1, 3))
+c1
+c2
+c3
+c4
+c4
+c6
+c8
+c9
+7
+f20
+f10
+Some(10)
+e11
+e21
+e12
+e22
+[11, 21, 12]
+[5, 10, 10]
+2

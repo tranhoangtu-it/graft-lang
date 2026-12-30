@@ -1,0 +1,17 @@
+failed 1
+close 1
+in 2
+log out of 2
+close 2
+kept true
+free 7 3
+2
+leased 7
+the lease is over
+1
+free 8
+close 8
+let go
+end
+close 7
+close 5

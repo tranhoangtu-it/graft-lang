@@ -7,7 +7,7 @@ use super::stmts::Want;
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
-use crate::check::TAKEN;
+use crate::check::{APART, TAKEN};
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
 use crate::types::{Ty, U64};
@@ -101,7 +101,11 @@ impl<'a> Lowerer<'a> {
     /// `a && b` and `a || b`: the right side is evaluated only if it matters.
     pub(super) fn logic(&mut self, n: &'a Node) -> R<Expr> {
         let all = n.val == "&&";
-        let left = self.word(&n.kids[0])?;
+        // What is made for a side goes away with it, which can show.
+        let left = match self.types.has_destructors() {
+            true => self.condition(&n.kids[0])?,
+            false => self.word(&n.kids[0])?,
+        };
         if let Expr::Const(c) = left {
             // Known beforehand, as whether there are threads, so that only one side is needed.
             return match (c != 0) == all {
@@ -328,7 +332,11 @@ impl<'a> Lowerer<'a> {
         let mut ends = [self.word(&s.kids[0])?, Expr::Const(0)];
         let to = self.after(&mut ends[..1], |l| l.word(&s.kids[1]))?;
         ends[1] = to;
-        self.leave_with(mark, &mut ends)?;
+        // What was made for the ends stays until the loop is over, if that shows.
+        let stays = self.vars[mark..].iter().any(|v| self.types.shows_end(v.ty));
+        if !stays {
+            self.leave_with(mark, &mut ends)?;
+        }
         let [from, mut to] = ends;
         // The upper half of the numbers without a sign looks negative. Up to one of them from a
         // small one a loop never ends, for all that anybody can see.
@@ -408,7 +416,7 @@ impl<'a> Lowerer<'a> {
             }
         };
         self.end_loop(cond, body, next, true);
-        Ok(())
+        self.leave(mark)
     }
 
     /// The values that follow the length word at `list`, `step` bytes apart.
@@ -470,6 +478,9 @@ impl<'a> Lowerer<'a> {
         if is_own || self.is_chain(&s.kids[0])? || self.is_acting(&s.kids[0]) {
             return self.for_chain(s);
         }
+        if let Some((APART, [key])) = self.target(s) {
+            return self.for_apart(s, *key);
+        }
         self.names_line = self.line(s);
         let mark = self.vars.len();
         let (first, second) = names::of_loop(&s.val);
@@ -519,6 +530,16 @@ impl<'a> Lowerer<'a> {
             Ty::Named("set" | "BTreeSet" | "heap" | "BinaryHeap", [t]) => Some(*t),
             ty => ty.element(),
         };
+        // There are no copies of these for a list of its own.
+        let seen = match (spot.ty, elem) {
+            (Ty::Named(kind @ ("deque" | "BTreeSet"), types), Some(e))
+                if self.types.with_drop(e).is_some() =>
+            {
+                Some((kind, types, Ty::Ref(e.leak(), true)))
+            }
+            _ => None,
+        };
+        let elem = seen.map(|(_, _, place)| place).or(elem);
         let is_other = matches!(spot.ty, Ty::Named(..));
         let step = match elem {
             Some(e) => 8 * self.layouts.stride(e)? as i64,
@@ -539,9 +560,15 @@ impl<'a> Lowerer<'a> {
             });
             walk
         } else {
-            let list = match is_other {
-                true => self.as_list(spot)?,
-                false => spot.place.word(0),
+            let list = match seen {
+                Some((kind, types, place)) => {
+                    let all = crate::types::intern(&format!("std::{kind}::all_seen"));
+                    let word = self.borrowed(spot.place, spot.ty)?;
+                    let list = self.library(all, types, vec![word]);
+                    self.kept(vec![list], Ty::Vec(place.leak()))?.place.word(0)
+                }
+                None if is_other => self.as_list(spot)?,
+                None => spot.place.word(0),
             };
             self.walk(list, step)
         };
@@ -569,11 +596,15 @@ impl<'a> Lowerer<'a> {
                 let mut values = l.read(Place::at(at), noted)?;
                 l.hold_all(&mut values);
                 l.out.push(list.next());
-                l.declare_all(second, noted, values)?;
+                l.declare_given(second, noted, values)?;
             } else if is_text {
                 let byte = l.steady(Expr::LoadByte(Box::new(at), 0));
                 let place = Place::Words(vec![byte]);
                 l.vars.push(Var::plain(second, Ty::I64, place));
+            } else if let Some(ty @ Ty::Ref(..)) = elem {
+                // The list has places in it.
+                let place = l.lent_there(ty, Place::at(at))?;
+                l.declare_seen(second, noted, place, Self::loop_name)?;
             } else {
                 l.loop_var(second, noted, at)?;
             }
@@ -696,7 +727,7 @@ impl<'a> Lowerer<'a> {
                 Some(p) => words[p.at..p.at + p.width].to_vec(),
                 None => Vec::new(),
             };
-            l.declare_all(second, noted, values)?;
+            l.declare_given(second, noted, values)?;
             l.block(&s.kids[1])?;
             l.leave(mark)?;
             if !l.flow.stopped {

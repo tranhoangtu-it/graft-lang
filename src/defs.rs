@@ -435,6 +435,9 @@ pub struct Signatures {
     makers: HashMap<String, Vec<String>>,
     /// The functions that run when a value of a type of the program goes away, by the type.
     destructors: HashMap<&'static str, &'static str>,
+    /// Whether what the functions of the program do can be told by their types, see
+    /// `check/plain.rs`, once somebody asked.
+    pub(crate) tells_all: OnceLock<bool>,
     /// Where to look for what this table does not have.
     pub(crate) base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
@@ -592,6 +595,7 @@ impl Signatures {
     }
 
     pub fn remove(&mut self, name: &str) {
+        self.tells_all = OnceLock::new();
         self.fns.remove(name);
         self.generators.remove(name);
         if let Some(known) = self.makers.get_mut(last_part(name)) {
@@ -982,6 +986,86 @@ impl Signatures {
             Ty::Named(name, args) => self.destructors.get(name).map(|full| (*full, args)),
             _ => None,
         }
+    }
+
+    /// Whether the program has types with a function `drop`.
+    pub(crate) fn has_destructors(&self) -> bool {
+        !self.destructors.is_empty()
+    }
+
+    /// What in a value of this type has a function `drop`, so that there is no copy of it.
+    pub(crate) fn with_drop(&self, ty: Ty) -> Option<Ty> {
+        if !self.has_destructors() {
+            return None;
+        }
+        let one = self.without_copy(ty);
+        let one = one.filter(|t| self.destructor(*t).is_some());
+        one.or_else(|| self.object_that_ends(ty))
+    }
+
+    /// The `dyn` in a value of this type that something with a function `drop` can be behind.
+    /// What is only lent has no part in that.
+    fn object_that_ends(&self, ty: Ty) -> Option<Ty> {
+        if self.traits.is_empty() {
+            return None;
+        }
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Dyn(..) if self.can_end(t) => return Some(t),
+                Ty::Named("arc" | "weak" | "sender", _) => {}
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Whether a value of a type with a function `drop` can be behind this `dyn`.
+    fn can_end(&self, of: Ty) -> bool {
+        let functions = self.dispatched(of);
+        let asked: Vec<&str> = functions.iter().map(|(_, m)| m.name.as_str()).collect();
+        self.types.keys().any(|name| {
+            let ty = Ty::with_args(name, &[]);
+            let has = |f: &&str| self.has_own(ty, f);
+            let is_one = !asked.is_empty() && asked.iter().all(has);
+            let end = self.without_copy(ty).filter(|_| is_one);
+            end.is_some_and(|t| self.destructor(t).is_some())
+        })
+    }
+
+    /// Whether it can be seen when a value of this type goes away: there is something with a
+    /// function `drop` in it, or there may be.
+    pub(crate) fn shows_end(&self, ty: Ty) -> bool {
+        if self.destructors.is_empty() {
+            return false;
+        }
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Dyn(..) => return true,
+                Ty::Named(name, args) => {
+                    if self.destructors.contains_key(name) {
+                        return true;
+                    }
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether a function is one that runs when a value goes away. Nobody calls it.

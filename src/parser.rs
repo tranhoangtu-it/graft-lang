@@ -467,6 +467,8 @@ struct Parser {
     returned: Option<Ty>,
     /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
     lent_until: u32,
+    /// Where the last chain ends that collect made a list of, without a call that says so.
+    collected: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
     /// It is one, and no `x.into_iter()`.
@@ -481,6 +483,17 @@ struct Parser {
     types_written: Vec<(String, Ty)>,
     /// Whether there was a map with arrays as its values.
     has_kept_arrays: bool,
+    /// The same without `x.into_iter()`, in a program in which it shows when a value goes away.
+    seen_until: u32,
+    /// Where the last statement with a `;` ended.
+    ended_at: u32,
+    /// What was made for the `let` that is read and has to stay as long as its variables: the
+    /// statement that stands before it.
+    made_before: Option<Node>,
+    /// How many of those there were.
+    kept: usize,
+    /// The types with a function `drop`.
+    ended: Vec<String>,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -548,8 +561,16 @@ struct Parser {
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
-    /// A `ref mut` was read in the pattern, so what it is for is lent to be changed.
-    lends: bool,
+    /// A `ref` was read in the pattern, so what it is for is lent, to be changed if there was
+    /// a `mut` after one.
+    lends: Option<bool>,
+    /// How many of these there were so far.
+    refs: usize,
+    /// Where the last `iter()` ended.
+    looked_until: u32,
+    /// An arm of the current `match` gives a name without a `ref`, which can take something out
+    /// of the value.
+    takes: bool,
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
@@ -636,6 +657,7 @@ impl Parser {
             wanted: None,
             returned: None,
             lent_until: 0,
+            collected: u32::MAX,
             iter_until: u32::MAX,
             iter_lends: false,
             counted_until: u32::MAX,
@@ -643,6 +665,11 @@ impl Parser {
             written: None,
             types_written: Vec::new(),
             has_kept_arrays: false,
+            seen_until: u32::MAX,
+            ended_at: u32::MAX,
+            made_before: None,
+            kept: 0,
+            ended: Vec::new(),
             said_str: None,
             gives_to_option: false,
             starts_over: false,
@@ -672,7 +699,10 @@ impl Parser {
             array_fields: Vec::new(),
             default_for: None,
             also: Vec::new(),
-            lends: false,
+            lends: None,
+            refs: 0,
+            looked_until: 0,
+            takes: false,
             one_by_one: Vec::new(),
             acting: HashSet::new(),
             handed_out: Vec::new(),

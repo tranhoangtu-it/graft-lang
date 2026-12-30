@@ -14,7 +14,7 @@ use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, RANGE, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
-use super::places::{Looked, Movable};
+use super::places::{Looked, Movable, Spot};
 use super::variants::Variant;
 use super::{foreign, short_floats, Checker};
 
@@ -213,13 +213,39 @@ impl<'s> Checker<'s> {
 
     /// `list.into_iter()` before a function. The list stays as it is and `into_iter` says
     /// nothing, unless something happens at the end of each element: in Rust that is after
-    /// each round.
+    /// each round, so the chain takes one after the other out of the list then.
     fn one_by_one<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;
         let ty = cx.resolve(looked.ty);
         let elem = ty.element().or(ty.items());
-        let ends = elem.and_then(|e| self.sigs.without_copy(e));
-        match ends.filter(|e| self.sigs.destructor(*e).is_some()) {
+        // The other list of a `zip` or a `chain`, whatever is in it.
+        let is_beside = matches!(cx.path.last(), Some((Kind::Call, at)) if *at > 0);
+        let elem = elem.filter(|e| is_beside || self.sigs.shows_end(*e));
+        let is_own = |spot: &Spot| spot.movable == Movable::Yes;
+        let is_lent = !looked.spot.as_ref().is_none_or(is_own);
+        // `let mut it = list.into_iter().map(f);` is asked for one value after the other,
+        // whatever is in the list.
+        let mut around = cx.path.iter().rev();
+        let kept = around.find(|(kind, at)| (*kind, *at) != (Kind::Call, 0));
+        let is_kept = kept == Some(&(Kind::LetMut, 1));
+        let elem = elem.or(ty.element().filter(|_| is_kept));
+        if is_beside && (is_lent || !matches!(ty, Ty::Vec(_))) {
+            self.child(n, 0, cx, |c, x, cx| c.take(x, &looked, None, cx));
+            cx.note_target(n, super::SAME, &[]);
+            return Some(ty);
+        }
+        if let (Ty::Vec(_), Some(_), false) = (ty, elem, is_lent) {
+            let sigs: &'s Signatures = self.sigs;
+            let full = "std::iter::of_list".to_string();
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, "into_iter", callee, Some(looked), None, cx);
+        }
+        match elem.filter(|_| !is_lent) {
             Some(ends) => {
                 let msg = format!(
                     "a `{}` has a function `drop`, and when each of them goes away can matter; write a loop: `for x in {} {{ .. }}`",
@@ -260,6 +286,9 @@ impl<'s> Checker<'s> {
         };
         if n.val == crate::ast::ONE_BY_ONE {
             return self.one_by_one(n, cx);
+        }
+        if n.val == crate::ast::AS_REF {
+            return self.left_there(n, want, cx).map(|l| l.ty);
         }
         // `T::max(a, b)` for a type parameter `T` is `max(a, b)`, which is there for any type,
         // unless a trait of the program gives `T` a function of that name.
@@ -701,6 +730,9 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
+        if a.kind == Kind::Call && a.val == crate::ast::AS_REF {
+            return self.left_there(a, want, cx);
+        }
         if a.kind != Kind::Ref {
             return self.look(a, want, cx);
         }
@@ -714,6 +746,36 @@ impl<'s> Checker<'s> {
             self.freshen(&a.kids[0]);
         }
         Some(looked)
+    }
+
+    /// `place.as_ref()`: the value stays where it is, which shows if it has a function `drop`. A
+    /// place in the `option` stands for it then. Anything else is the place itself.
+    fn left_there<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Looked> {
+        let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, want, cx))?;
+        let of = match cx.resolve(looked.ty) {
+            Ty::Named("option", _) => Some("std::option::seen"),
+            Ty::Named("result", _) => Some("std::result::seen"),
+            _ => None,
+        };
+        let ends = self.sigs.shows_end(cx.resolve(looked.ty));
+        let sigs: &'s Signatures = self.sigs;
+        let Some((full, sig)) = of
+            .filter(|_| ends)
+            .and_then(|full| Some((full, sigs.function(full)?)))
+        else {
+            cx.note(n, looked.ty);
+            cx.note_target(n, super::conversions::LOOKED_AT, &[]);
+            return Some(looked);
+        };
+        let callee = Callee {
+            full: full.to_string(),
+            sig,
+            fits: true,
+            of: None,
+        };
+        let ty = self.call_function(n, "as_ref", callee, Some(looked), None, cx)?;
+        cx.note(n, ty);
+        Some(Looked::made(ty))
     }
 
     /// Whether the library has a function of this name for some kind of value.
@@ -889,7 +951,11 @@ impl<'s> Checker<'s> {
         if first.is_some_and(|l| self.lacks_itself(n, l, cx)) {
             return;
         }
-        if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
+        // One type of the library has an `eq` that can be called, but no list has.
+        let is_list = |ty: Ty| self.is_chain(ty) || ty.element().is_some();
+        let is_unknown = name == "eq" && first.is_some_and(|l| is_list(cx.resolve(l.ty)));
+        let kinds = self.sigs.receivers(name).filter(|_| !is_unknown);
+        if let (Some(l), Some(kinds)) = (first, kinds) {
             let ty = cx.resolve(l.ty);
             if name == "as_mut" && n.kids.len() == 1 && !matches!(ty, Ty::Infer(_)) {
                 // What is in a `Box` stands for itself.
@@ -1088,6 +1154,27 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if let Some(full) = self.only_seen(n, &callee.full, first.as_ref(), cx) {
+            let sigs: &'s Signatures = self.sigs;
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, name, callee, first, want, cx);
+        }
+        if self.hands_over_list(n, &callee.full, cx) {
+            let sigs: &'s Signatures = self.sigs;
+            let full = "std::vec::append_own".to_string();
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, name, callee, first, want, cx);
+        }
         if matches!(
             callee.full.as_str(),
             "std::vec::flatten" | "std::vec::concat"
@@ -1181,7 +1268,8 @@ impl<'s> Checker<'s> {
         }
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             // Up to the first that is missing or went wrong.
-            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            let elem = first.as_ref().map(|l| cx.resolve(l.ty));
+            let elem = elem.and_then(|ty| self.values_of(ty));
             let kind = match elem.map(|e| cx.resolve(e)) {
                 Some(Ty::Named("option", _)) => Some("some"),
                 Some(Ty::Named("result", _)) => Some("ok"),
@@ -1203,6 +1291,7 @@ impl<'s> Checker<'s> {
             cx.called = Some(callee.full.clone());
         }
         cx.is_of_library = callee.full.split("::").next() == Some(crate::defs::LIBRARY);
+        cx.calls_for_each |= super::turns::is_step(&callee.full);
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
@@ -1616,11 +1705,19 @@ impl<'s> Checker<'s> {
         self.lent_apart(n, &lent, &marks, cx);
         let used = lent.iter().map(|l| (l.var, l.path.clone(), l.mutable));
         cx.used_by_call = used.collect();
+        // What has a function `drop` is lent where anything else would be copied.
+        let is_first = |l: &Lent| l.arg == 0 && self.sigs.has_destructors();
+        let seen = lent.iter().find(|l| is_first(l) && !l.mutable);
+        let seen = seen.map(|l| (l.var, l.path.clone(), false));
         let changed: Vec<Lent> = lent.into_iter().filter(|l| l.mutable).collect();
         for l in &changed {
             cx.note_write(l.var, &l.path, None);
         }
-        cx.lent_to_call = changed.into_iter().map(|l| (l.var, l.path)).collect();
+        let changed = changed.into_iter().map(|l| (l.var, l.path, true));
+        cx.lent_to_call = changed.collect();
+        if cx.lent_to_call.is_empty() {
+            cx.lent_to_call.extend(seen);
+        }
     }
 
     /// What the argument `i` of a function of the program is called for as. An `impl Into<i64>`

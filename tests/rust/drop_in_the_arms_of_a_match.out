@@ -1,0 +1,64 @@
+-- match one field
+two t1
+drop t1
+looked
+drop t2
+named ny
+drop ny
+looked
+drop nx
+nothing
+looked
+pair pb
+drop pb
+end
+drop pa
+-- match guard
+x it is x
+drop x
+looked
+other y
+drop y
+looked
+none
+looked
+mid p1
+drop p1
+end
+-- replace in match
+again s0
+drop s0
+round 0
+seen next
+drop next
+round 1
+empty
+round 2
+end true
+drop fresh
+-- guard moves
+big a9 9
+drop a9
+ran
+mid 3
+ran
+drop a3
+small a1
+drop a1
+ran
+z zed
+drop zed
+ran
+b
+ran
+drop bee
+-- generic enum
+data 5
+handled
+drop d
+data "text"
+handled
+drop e
+quit q
+drop q
+handled

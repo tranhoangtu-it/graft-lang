@@ -1,0 +1,80 @@
+-- tail match
+drop a
+drop tmp
+1
+some b
+drop b
+drop tmp2
+drop d
+drop tmp3
+drop c
+2
+drop tmp4
+drop c
+7
+drop e
+drop tmp5
+drop p
+2
+drop y
+drop tmp6
+x 1
+in the last one z
+drop z
+drop last
+-- param order
+two
+drop b
+drop a
+--
+pats a d
+drop d
+drop d_
+drop a
+drop a_
+--
+mixed a b
+drop local
+drop e
+drop u
+drop b
+drop b_
+drop a
+-- tail position
+show a
+show b
+drop b
+drop a
+2
+show ra
+drop ra
+2
+show temp
+drop ta
+drop temp
+6
+-- recursion
+bottom k
+drop here
+drop k
+drop here
+drop here
+0
+drop g
+drop g
+drop g
+0
+-- early return
+drop h
+drop a
+Err("odd 3")
+drop h
+small a b c
+drop c
+drop b
+drop a
+Ok(4)
+drop h
+drop b
+drop a
+Ok(20)

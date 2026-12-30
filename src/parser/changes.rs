@@ -23,6 +23,13 @@ pub(super) fn place_of(mut n: Node) -> Node {
     n
 }
 
+/// Whether something is made on the spot and only looked at, as in `(&make()).map(f)`: it stays
+/// until the statement is over, where `make().map(f)` takes it apart.
+pub(super) fn is_new_lent(n: &Node) -> bool {
+    let is_made = |n: &Node| matches!(n.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat);
+    n.kind == Kind::Ref && n.val == "&" && is_made(&n.kids[0])
+}
+
 /// Whether it is a part of a list: `v[a..b]`.
 pub(super) fn is_part(n: &Node) -> bool {
     n.kind == Kind::Index && n.kids[1].kind == Kind::Range

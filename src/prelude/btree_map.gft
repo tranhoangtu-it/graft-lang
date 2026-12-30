@@ -488,3 +488,23 @@ fn range_after_through<K, V>(
     __btree_ends(from, to, false);
     __btree_part(m, __btree_cut(m.keys, from, true), __btree_cut(m.keys, to, true))
 }
+
+// A list of the places of all values, only to look at them.
+fn values_seen<K, V>(m: &BTreeMap<K, V>) -> vec<&mut V> {
+    let out = __new_list(m.size, 8);
+    let mut count = 0;
+    for c in 0..len(m.values) {
+        for i in 0..len(m.values[c]) {
+            count += 1;
+            __poke(out + 8 * count, __element(m.values[c], i));
+        }
+    }
+    __poke(out, count);
+    __own(out)
+}
+
+// The value under a key where it is, only to look at it.
+fn get_seen<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<&mut V> {
+    let (c, i) = __btree_find(m.keys, key);
+    if i < 0 { none } else { m.values[c].get_seen(i) }
+}

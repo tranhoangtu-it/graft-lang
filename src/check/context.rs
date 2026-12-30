@@ -145,7 +145,7 @@ pub(super) struct Access {
     pub(super) path: String,
     pub(super) write: bool,
     /// The loop or the arm that takes the variable apart.
-    taker: Option<usize>,
+    pub(super) taker: Option<usize>,
 }
 
 /// Whether one field path lies on the way to the other, or they are the same.
@@ -459,13 +459,17 @@ pub(super) struct Cx<'a> {
     /// The places that values which are places themselves were made of, in the order in
     /// which that was found, and whether they were lent to be changed.
     pub(super) lent: Vec<(usize, String, bool)>,
-    /// Those that were lent to the last call, to be changed.
-    pub(super) lent_to_call: Vec<(usize, String)>,
+    /// Those that were lent to the last call, to be changed, or the one that is only looked at
+    /// if there is nothing else that a place could be in.
+    pub(super) lent_to_call: Vec<(usize, String, bool)>,
     /// What the chains made so far use, by the addresses of their nodes, and what the last
     /// call does.
     pub(super) chains: HashMap<usize, Vec<Used>>,
     /// A lambda of the function does something besides giving a value.
-    pub(super) has_acting: bool,
+    pub(super) calls_for_each: bool,
+    /// The places that lambdas change around them, and those that loops over a call change which
+    /// stand in the call, by the addresses of the nodes.
+    pub(super) changed_by: Vec<(usize, String)>,
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
@@ -566,10 +570,11 @@ impl<'a> Cx<'a> {
             lent: Vec::new(),
             lent_to_call: Vec::new(),
             chains: HashMap::new(),
-            has_acting: false,
+            calls_for_each: false,
             unseen: false,
             has_unseen: false,
             has_values: false,
+            changed_by: Vec::new(),
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,
@@ -580,6 +585,14 @@ impl<'a> Cx<'a> {
             copied: HashSet::new(),
             taken_over: HashSet::new(),
             params: if is_fn { f.kids[0].kids.len() } else { 0 },
+        }
+    }
+
+    /// The place that a path leads to from a variable, as the program names it.
+    pub(super) fn named(&self, var: usize, path: &str) -> String {
+        match path {
+            "" => self.vars[var].name.to_string(),
+            path => format!("{}.{path}", self.vars[var].name),
         }
     }
 

@@ -77,11 +77,119 @@ fn one_each(arm: Node) -> Vec<Node> {
     (0..count).map(one).collect()
 }
 
-/// The place a `match` is about, lent to be changed if a pattern has a `ref mut`.
-fn lent_if(lends: bool, value: Node) -> Node {
-    match lends && habits::is_place(&value) {
-        true => changes::lent(value),
-        false => value,
+/// The place a `match` is about, lent if a pattern has a `ref`, and to be changed if there is
+/// a `mut` after that.
+fn lent_if(lends: Option<bool>, value: Node) -> Node {
+    match lends.filter(|_| habits::is_place(&value)) {
+        Some(true) => changes::lent(value),
+        Some(false) => {
+            let span = value.span;
+            Node::new(Kind::Ref, "&", vec![value]).at(span)
+        }
+        None => value,
+    }
+}
+
+/// The same for a `match` whose patterns all have a `ref`, if they name anything: what was made
+/// on the spot is only looked at then, and stays until the statement is over.
+fn lent_whole(lends: Option<bool>, takes: bool, value: Node) -> Node {
+    let is_new = matches!(value.kind, Kind::Call | Kind::StructLit);
+    if lends != Some(false) || takes || !is_new {
+        return lent_if(lends, value);
+    }
+    let span = value.span;
+    Node::new(Kind::Ref, "&", vec![value]).at(span)
+}
+
+/// How many names a pattern gives to what it finds.
+fn names_in(p: &Node) -> usize {
+    let bound = crate::ast::binding(p);
+    let names = bound.iter().flat_map(|b| names::all(&b.val));
+    names.filter(|n| *n != "_").count()
+}
+
+/// What is made on the spot in `&make().part`, and whether only a part of it is lent.
+fn lent_of_new(n: &mut Node) -> Option<(&mut Node, bool)> {
+    if n.kind != Kind::Ref {
+        return None;
+    }
+    let mut at = &mut n.kids[0];
+    let mut is_part = false;
+    while matches!(at.kind, Kind::Field | Kind::Index) {
+        at = &mut at.kids[0];
+        is_part = true;
+    }
+    matches!(at.kind, Kind::Call | Kind::StructLit).then_some((at, is_part))
+}
+
+/// Gives the fields of a name the form they have in the tree, `name.field` as one name.
+fn join_fields(n: &mut Node) {
+    if !matches!(n.kind, Kind::Field | Kind::Index) {
+        return;
+    }
+    join_fields(&mut n.kids[0]);
+    if n.kind == Kind::Field {
+        let span = n.span;
+        let base = n.kids.swap_remove(0);
+        *n = super::exprs::field(base, &n.val).at(span);
+    }
+}
+
+/// Whether something is made in an expression only to be looked at: `f(&make())`.
+fn makes_something(n: &Node) -> bool {
+    let is_plain = |k: &Node| matches!(k.kind, Kind::Int | Kind::Str | Kind::Lambda);
+    let is_made = |k: &Node| !habits::is_place(k) && !is_plain(k);
+    let looks = n.kind == Kind::Ref || n.kind == Kind::Field || n.val.starts_with('.');
+    looks && n.kids.first().is_some_and(is_made)
+        || n.kind != Kind::Lambda && n.kids.iter().any(makes_something)
+}
+
+/// Whether one of the statements declares a variable.
+fn declares(stmts: &[Node]) -> bool {
+    let is_let = |s: &Node| matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple);
+    stmts.iter().any(is_let)
+}
+
+/// Whether a statement makes something that goes away with it, although it stands where the
+/// value of a block does: `return f(&make());` and `match make() { .. };`
+fn makes_for_itself(s: &Node) -> bool {
+    let is_about_new = |n: &Node| {
+        let value = n.kids.first().filter(|_| n.kind == Kind::Match);
+        value.is_some_and(|v| v.kind != Kind::Int && !habits::is_place(v))
+    };
+    match s.kind {
+        Kind::Return => makes_something(s) || s.kids.first().is_some_and(is_about_new),
+        _ => is_about_new(s),
+    }
+}
+
+/// Puts a statement into a block of its own: `{ statement }`.
+fn apart(s: &mut Node) {
+    let span = s.span;
+    let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+    let comments = std::mem::take(&mut s.comments);
+    let inner = std::mem::replace(s, new(Kind::Block, "", vec![]));
+    let any = new(Kind::Pattern, "_", vec![]);
+    let arm = new(Kind::Arm, "", vec![any, new(Kind::Block, "", vec![inner])]);
+    let kids = vec![new(Kind::Int, "0", vec![]), arm];
+    *s = new(Kind::Match, "", kids).with_comments(comments);
+}
+
+/// Notes which blocks end in a call without `;` that something is made for: where nobody takes
+/// its value, that goes away after the variables of the block. With a `;` it goes first.
+pub(super) fn note_lasts(n: &mut Node) {
+    n.kids.iter_mut().for_each(note_lasts);
+    if n.kind != Kind::Block || !declares(&n.kids) {
+        return;
+    }
+    let is_one = |s: &&mut Node| s.kind == Kind::Call && makes_something(s);
+    if let Some(last) = n.kids.last_mut().filter(is_one) {
+        let span = last.span;
+        let comments = std::mem::take(&mut last.comments);
+        let value = std::mem::replace(last, Node::new(Kind::Block, "", vec![]));
+        *last = Node::new(Kind::ExprStmt, crate::ast::LAST, vec![value])
+            .at(span)
+            .with_comments(comments);
     }
 }
 
@@ -107,11 +215,17 @@ impl Parser {
             }
             let around = std::mem::take(&mut self.before);
             let s = self.stmt()?;
+            stmts.extend(self.made_before.take());
             stmts.push(self.after_entries(s));
             stmts.append(&mut self.after);
             self.before = around;
         }
         self.known.truncate(known);
+        if self.beside.ends && self.ended_at == self.last_end && declares(&stmts) {
+            if let Some(last) = stmts.last_mut().filter(|s| makes_for_itself(s)) {
+                apart(last);
+            }
+        }
         let end_comments = self.take_comments();
         let (_, e) = self.expect(T::RBrace)?;
         Ok(Node::new(Kind::Block, "", stmts)
@@ -151,6 +265,7 @@ impl Parser {
                     return Ok(s);
                 }
                 let (_, end) = self.expect(T::Semi)?;
+                self.ended_at = self.last_end;
                 let s = match crate::ast::is_value(&s) {
                     true => match changes::as_loop(&s, self.beside.maps) {
                         Some(each) => {
@@ -191,8 +306,8 @@ impl Parser {
             return Ok(Node::new(Kind::ExprStmt, "", vec![node]).at(span));
         }
         // `if .. { } ;` and `match .. { } ;` are common enough; the `;` says nothing.
-        if matches!(node.kind, Kind::If | Kind::Match) {
-            self.eat(&T::Semi)?;
+        if matches!(node.kind, Kind::If | Kind::Match) && self.eat(&T::Semi)? {
+            self.ended_at = self.last_end;
         }
         Ok(node)
     }
@@ -387,6 +502,11 @@ impl Parser {
         if target.kind != Kind::Var || is_cursor && is_there {
             return Ok(Node::new(Kind::AssignIndex, op, vec![target, value]).at(span));
         }
+        if target.val == "_" && op.is_empty() {
+            // `_ = f();` is `let _ = f();`
+            let ty = Node::new(Kind::Type, "_", vec![]).at(target.span);
+            return Ok(Node::new(Kind::Let, "_", vec![ty, value]).at(span));
+        }
         let name = target.val.clone();
         let value = if op.is_empty() {
             match self.beside.assigns {
@@ -475,6 +595,8 @@ impl Parser {
                 init = habits::call(".clone", vec![place]).at(span);
             }
         }
+        let is_opened = self.beside.ends && self.is_opened(&name);
+        self.stays_apart(&mut init, has_parts || is_opened);
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
@@ -514,7 +636,12 @@ impl Parser {
             Kind::Call | Kind::StructLit => init.val == "&",
             kind => matches!(kind, Kind::ArrayLit | Kind::ArrayRepeat),
         };
+        let mut name = name;
         if init.kind == Kind::Ref && is_new(&init.kids[0]) {
+            if name == "_" && self.beside.ends {
+                // `let _ = &make();` keeps what was made as long as a variable would.
+                name = self.name_to_keep();
+            }
             init = habits::looked_at(init);
         }
         // The bytes of a text that has a place are read where they lie; `b"text"` has none.
@@ -765,7 +892,8 @@ impl Parser {
         let lends = std::mem::take(&mut self.lends);
         let cond = self.also_wanted();
         self.expect(T::Assign)?;
-        let value = self.expr(0)?;
+        let mut value = self.expr(0)?;
+        self.stays_apart(&mut value, true);
         let value = lent_if(lends, habits::as_matched(self.as_option(value)));
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
@@ -774,6 +902,49 @@ impl Parser {
         };
         let (_, end) = self.expect(T::Semi)?;
         self.taken_apart(pattern, cond, value, otherwise, self.span(start, end))
+    }
+
+    /// The name of a variable that only keeps what was made on the spot.
+    fn name_to_keep(&mut self) -> String {
+        self.kept += 1;
+        format!("_kept_by_let_{}", self.kept)
+    }
+
+    /// Whether something is taken out of the variable below where it stands for a value that
+    /// was lent: `match name {`, `if let Some(x) = name {`, `for x in name {`.
+    fn is_opened(&self, name: &str) -> bool {
+        let rest = &self.toks[self.pos..];
+        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
+        rest[..end].windows(3).any(|w| {
+            let is_it = matches!(&w[1].t, T::Ident(own) if own == name);
+            is_it && w[2].t == T::LBrace && matches!(w[0].t, T::Match | T::Assign | T::In)
+        })
+    }
+
+    /// `let r = &make().part;` keeps all that was made as long as its variables. In a program
+    /// where that shows it has a variable of its own. What is lent as a whole has one already,
+    /// unless it is taken apart.
+    fn stays_apart(&mut self, value: &mut Node, has_parts: bool) {
+        let new = lent_of_new(value).filter(|(_, is_part)| *is_part || has_parts);
+        let Some((new, _)) = new.filter(|_| self.beside.ends) else {
+            return;
+        };
+        let span = new.span;
+        let name = self.name_to_keep();
+        let place = Node::new(Kind::Var, name.as_str(), vec![]).at(span);
+        let made = std::mem::replace(new, place);
+        let ty = Node::new(Kind::Type, "_", vec![]).at(span);
+        self.made_before = Some(Node::new(Kind::Let, name, vec![ty, made]).at(span));
+        if let Some(lent) = value.kids.first_mut() {
+            join_fields(lent);
+        }
+    }
+
+    /// The value of a `match`, which `value.as_ref()` leaves where it is. That shows if it has a
+    /// function `drop`.
+    fn left_there(&self, value: Node) -> Node {
+        let is_seen = self.beside.ends && self.seen_until == self.last_end;
+        lent_whole(is_seen.then_some(false), false, value)
     }
 
     /// The condition for the names before an `@` in the pattern that was just read.
@@ -860,14 +1031,17 @@ impl Parser {
         let (start, _) = self.expect(T::If)?;
         if self.eat(&T::Let)? {
             // Its braces are its own, also where those of a block come next.
+            let refs = self.refs;
             let pattern = self.in_header(false, Self::pattern)?;
+            let takes = names_in(&pattern) > self.refs - refs;
             let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
+            let value = self.left_there(value);
             let mut value = self.as_option(value);
             let held = hold_lock(&mut value);
-            let value = lent_if(lends, habits::as_matched(value));
+            let value = lent_whole(lends, takes, habits::as_matched(value));
             let known = self.known.len();
             self.hides_bound(std::slice::from_ref(&pattern));
             let then = self.block()?;
@@ -918,13 +1092,16 @@ impl Parser {
     pub(super) fn while_stmt(&mut self) -> R<Node> {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
+            let refs = self.refs;
             let pattern = self.in_header(false, Self::pattern)?;
+            let takes = names_in(&pattern) > self.refs - refs;
             let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
-            let mut value = self.header_expr()?;
+            let value = self.header_expr()?;
+            let mut value = self.left_there(value);
             let held = hold_lock(&mut value);
-            let value = lent_if(lends, habits::as_matched(value));
+            let value = lent_whole(lends, takes, habits::as_matched(value));
             let known = self.known.len();
             self.hides_bound(std::slice::from_ref(&pattern));
             let body = self.block()?;
@@ -986,7 +1163,7 @@ impl Parser {
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
         self.hides(&names);
-        let mut items = lent_if(lends, items);
+        let mut items = lent_if(lends.filter(|changes| *changes), items);
         // `for x in receiver.iter()` leaves the receiver where it is, and `list.iter()` a list
         // whose elements show when they go away, or are counted.
         if self.has_channels || self.beside.ends || self.keeps_stars {
@@ -1000,6 +1177,19 @@ impl Parser {
                 let (kind, val) = (Kind::Ref, "&");
                 let list = std::mem::replace(of, Node::new(kind, val, vec![]).at(of.span));
                 of.kids.push(list);
+            }
+        }
+        // The same with a list that a function lends.
+        if self.seen_until == self.last_end && items.kind != Kind::Ref {
+            let span = items.span;
+            items = Node::new(Kind::Ref, "&", vec![items]).at(span);
+        }
+        let is_counted = items.val == ".enumerate" && self.ends_in_iter_enumerate();
+        if let Some(list) = items.kids.first_mut().filter(|_| is_counted) {
+            if habits::is_place(list) {
+                let place = std::mem::replace(list, Node::new(Kind::Block, "", vec![]));
+                let span = place.span;
+                *list = Node::new(Kind::Ref, "&", vec![place]).at(span);
             }
         }
         if elements::in_loop(&names, &items, None).is_some() {
@@ -1069,6 +1259,13 @@ impl Parser {
         Ok(Node::new(kind, names, vec![items, to, body]).at(self.span(start, end)))
     }
 
+    /// Whether `.iter().enumerate()` was read just now.
+    fn ends_in_iter_enumerate(&self) -> bool {
+        // `.enumerate()` are four tokens.
+        let before = self.pos.checked_sub(5).map(|at| self.toks[at].end);
+        before.is_some_and(|end| end == self.seen_until)
+    }
+
     fn loop_names(&mut self) -> R<String> {
         Ok(match self.eat(&T::Mut)? {
             true => format!("mut {}", self.names(false)?),
@@ -1097,7 +1294,8 @@ impl Parser {
 
     fn match_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Match)?;
-        let mut kids = vec![self.header_expr()?];
+        let value = self.header_expr()?;
+        let mut kids = vec![self.left_there(value)];
         let said_str = self.said_str == Some(self.pos);
         let held = hold_lock(&mut kids[0]);
         self.expect(T::LBrace)?;
@@ -1110,6 +1308,7 @@ impl Parser {
             kids.push(value);
         }
         let mut end_comments = Vec::new();
+        let takes = std::mem::take(&mut self.takes);
         let end = self.in_header(false, |p| {
             while *p.peek() != T::RBrace {
                 if *p.peek() == T::Eof {
@@ -1123,10 +1322,10 @@ impl Parser {
             end_comments = p.take_comments();
             Ok(p.expect(T::RBrace)?.1)
         })?;
-        if std::mem::take(&mut self.lends) {
-            let value = kids.remove(0);
-            kids.insert(0, lent_if(true, value));
-        }
+        let lends = std::mem::take(&mut self.lends);
+        let value = kids.remove(0);
+        let takes = std::mem::replace(&mut self.takes, takes);
+        kids.insert(0, lent_whole(lends, takes, value));
         let whole = Node::new(Kind::Match, "", kids)
             .at(self.span(start, end))
             .with_end_comments(end_comments);
@@ -1142,9 +1341,11 @@ impl Parser {
     fn bare_arm(&mut self) -> R<Node> {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
+        let refs = self.refs;
         let mut kids = self.patterns()?;
         let known = self.known.len();
         self.hides_bound(&kids);
+        self.takes |= kids.iter().map(names_in).sum::<usize>() > self.refs - refs;
         let lends = std::mem::take(&mut self.lends);
         let also = std::mem::take(&mut self.also);
         kids.extend(self.guard()?);

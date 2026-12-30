@@ -121,6 +121,21 @@ impl Parser {
         }
     }
 
+    /// `<&Name>` for a type with a function `drop`: there is no copy of one, so what is lent
+    /// stays where it is.
+    fn lent_of_ended(&self) -> Option<Ty> {
+        let mut next = self.toks[self.pos..].iter().map(|t| &t.t).take(5);
+        let (Some(T::Lt), Some(T::Amp)) = (next.next(), next.next()) else {
+            return None;
+        };
+        let name = next.find(|t| !matches!(t, T::Label(_)))?;
+        let (T::Ident(name), Some(T::Gt)) = (name, next.next()) else {
+            return None;
+        };
+        let is_one = self.ended.contains(name);
+        is_one.then(|| Ty::with_args(crate::types::intern(name), &[]))
+    }
+
     /// `N]` of `[T; N]`. A list whose length a name says is a `vec`.
     fn many(&mut self, elem: Ty) -> R<Ty> {
         let is_plain = matches!(self.peek(), T::Int(_)) && *self.peek2() == T::RBracket;
@@ -149,6 +164,15 @@ impl Parser {
 
     fn named_type(&mut self) -> R<Ty> {
         let (name, s, e) = self.path("a type (`i64`, `string`, `vec<T>`, a declared type, ..)")?;
+        let is_option = matches!(name.as_str(), "Option" | "option");
+        if let Some(place) = is_option.then(|| self.lent_of_ended()).flatten() {
+            let lent = Ty::with_args("option", &[Ty::Ref(place.leak(), true)]);
+            while *self.peek() != T::Gt {
+                self.bump()?;
+            }
+            self.close_angle()?;
+            return Ok(lent);
+        }
         let args = match self.eat(&T::Lt)? {
             true => self.written_args()?,
             false => Vec::new(),

@@ -113,6 +113,8 @@ struct Walk<'c, 's, 'n> {
     /// What the `break`s and `return`s around here give.
     given: Flow<'n>,
     known: RefCell<HashMap<(Ty, Option<&'n str>), bool>>,
+    /// The calls in chains that hand on the elements where they are.
+    lending: HashSet<*const Node>,
 }
 
 /// Whether a value of this type leads to the place of another one.
@@ -456,6 +458,12 @@ impl<'n> Walk<'_, '_, 'n> {
         };
         let by = last_part(full);
         let is_library = full.starts_with(LIBRARY);
+        if is_library {
+            let steps = super::taken_over::lending_steps(n, checker.sigs);
+            self.lending
+                .extend(steps.into_iter().map(std::ptr::from_ref));
+        }
+        let is_lending = self.lending.contains(&std::ptr::from_ref(n));
         let mut args: Vec<Flow<'n>> = Vec::with_capacity(n.kids.len());
         let mut kept: Vec<Flow<'n>> = Vec::new();
         for (i, k) in n.kids.iter().enumerate() {
@@ -510,7 +518,7 @@ impl<'n> Walk<'_, '_, 'n> {
                 continue;
             }
             let is_copied = self.is_copied(param, n.kids.get(i)) || matches!(param, Ty::Fn(..));
-            given = given.and(match gives_place || !is_copied {
+            given = given.and(match gives_place || !is_copied || is_lending {
                 true => flow,
                 false => flow.copy(by),
             });
@@ -774,6 +782,7 @@ impl Checker<'_> {
             paths: HashMap::new(),
             given: Flow::default(),
             known: RefCell::default(),
+            lending: HashSet::new(),
         };
         let params = self
             .sigs

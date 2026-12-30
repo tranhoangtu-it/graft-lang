@@ -69,8 +69,10 @@ impl Checker<'_> {
             let what = format!("write `{better}`");
             Fix::new(what, PatchOp::replace(cx.path_str(), n.hash(), better))
         };
-        // The library says what its functions for chains take.
-        let is_library = self.sigs.runtime && matches!(ty, Ty::Named("iter", _));
+        // The library says what its functions for chains take, and gives lists of the places of
+        // elements that there is no copy of.
+        let is_known = matches!(ty, Ty::Named("iter", _)) || super::lending::keeps_place(ty);
+        let is_library = self.sigs.runtime && is_known;
         if let Some((msg, better)) = misplaced(ty, at).filter(|_| !is_library) {
             let fix = better.map(write);
             self.error(cx, "E0401", n, msg, fix);
@@ -246,6 +248,8 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
             let hands_on = matches!(name, "option" | "result") || is_tuple(name);
             let inside = match at {
                 Position::Result | Position::Variable if hands_on => at,
+                // `fn show(first: Option<&T>)`, where there is no copy of a `T`.
+                Position::Parameter if hands_on => Position::Variable,
                 _ => Position::Stored,
             };
             args.iter()

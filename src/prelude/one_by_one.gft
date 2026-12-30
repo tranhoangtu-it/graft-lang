@@ -1,0 +1,269 @@
+// What the compiler puts in where a chain ends in one of these, if somebody can tell when its
+// functions are called: they go through the values as they come, one after the other. They have no
+// `return` and end in a value, not in a `match`. Elsewhere the functions of the same names for
+// lists do it.
+fn __one_by_one_try_fold<T, A>(it: iter<T>, start: A, f: fn(A, &T) -> option<A>) -> option<A> {
+    let mut out = some(start);
+    for x in it {
+        out = f(out.take().unwrap(), &x);
+        if out.is_none() {
+            break;
+        }
+    }
+    out
+}
+
+fn __one_by_one_try_fold_ok<T, A, E>(it: iter<T>, start: A, f: fn(A, &T) -> result<A, E>) -> result<A, E> {
+    let mut out = some(start);
+    let mut failed: option<E> = none;
+    for x in it {
+        match f(out.take().unwrap(), &x) {
+            ok(next) => { out = some(next); }
+            err(why) => {
+                failed = some(why);
+                break;
+            }
+        }
+    }
+    let made = match failed {
+        some(why) => err(why),
+        none => ok(out.unwrap()),
+    };
+    made
+}
+
+fn __one_by_one_reduce<T>(it: iter<T>, f: fn(T, &T) -> T) -> option<T> {
+    let mut out: option<T> = none;
+    for x in it {
+        if out.is_none() {
+            out = some(x);
+        } else {
+            out = some(f(out.take().unwrap(), &x));
+        }
+    }
+    out
+}
+
+fn __one_by_one_partition<T>(it: iter<T>, wanted: fn(&T) -> bool) -> (vec<T>, vec<T>) {
+    let mut yes: vec<T> = [];
+    let mut no: vec<T> = [];
+    for x in it {
+        if wanted(&x) {
+            yes.push(x);
+        } else {
+            no.push(x);
+        }
+    }
+    (yes, no)
+}
+
+fn __one_by_one_count<T>(it: iter<T>, wanted: fn(&T) -> bool) -> usize {
+    let mut out = 0;
+    for x in it {
+        out += to_i64(wanted(&x));
+    }
+    out
+}
+
+fn __one_by_one_rposition<T>(it: iter<T>, wanted: fn(&T) -> bool, count: i64) -> option<usize> {
+    let mut out: option<usize> = none;
+    let mut i = count;
+    for x in it {
+        i -= 1;
+        if wanted(&x) {
+            out = some(i);
+            break;
+        }
+    }
+    out
+}
+
+fn __one_by_one_sum<T>(it: iter<T>) -> T {
+    let mut out: T = __number(0);
+    for x in it {
+        out = __plus(out, &x);
+    }
+    out
+}
+
+fn __one_by_one_product<T>(it: iter<T>) -> T {
+    let mut out: T = __number(1);
+    for x in it {
+        out = __times(out, &x);
+    }
+    out
+}
+
+fn __one_by_one_sum_ok<T, E>(it: iter<result<T, E>>) -> result<T, E> {
+    let mut out: T = __number(0);
+    let mut failed: option<E> = none;
+    for x in it {
+        match x {
+            ok(n) => { out = __plus(out, &n); }
+            err(why) => {
+                failed = some(why);
+                break;
+            }
+        }
+    }
+    let made = match failed {
+        some(why) => err(why),
+        none => ok(out),
+    };
+    made
+}
+
+fn __one_by_one_product_ok<T, E>(it: iter<result<T, E>>) -> result<T, E> {
+    let mut out: T = __number(1);
+    let mut failed: option<E> = none;
+    for x in it {
+        match x {
+            ok(n) => { out = __times(out, &n); }
+            err(why) => {
+                failed = some(why);
+                break;
+            }
+        }
+    }
+    let made = match failed {
+        some(why) => err(why),
+        none => ok(out),
+    };
+    made
+}
+
+fn __one_by_one_sum_some<T>(it: iter<option<T>>) -> option<T> {
+    let mut out: T = __number(0);
+    let mut is_whole = true;
+    for x in it {
+        match x {
+            some(n) => { out = __plus(out, &n); }
+            none => {
+                is_whole = false;
+                break;
+            }
+        }
+    }
+    let made = match is_whole {
+        true => some(out),
+        false => none,
+    };
+    made
+}
+
+fn __one_by_one_product_some<T>(it: iter<option<T>>) -> option<T> {
+    let mut out: T = __number(1);
+    let mut is_whole = true;
+    for x in it {
+        match x {
+            some(n) => { out = __times(out, &n); }
+            none => {
+                is_whole = false;
+                break;
+            }
+        }
+    }
+    let made = match is_whole {
+        true => some(out),
+        false => none,
+    };
+    made
+}
+
+fn __one_by_one_is_sorted<T>(it: iter<T>) -> bool {
+    let mut before: vec<T> = [];
+    let mut is_so = true;
+    for x in it {
+        if len(before) > 0 {
+            if x < before[0] {
+                is_so = false;
+                break;
+            }
+            before[0] = x;
+        } else {
+            before.push(x);
+        }
+    }
+    is_so
+}
+
+// The best one so far is alone in a list.
+fn __one_by_one_least<T>(it: iter<T>) -> option<T> {
+    let mut best: vec<T> = [];
+    for x in it {
+        if len(best) == 0 {
+            best.push(x);
+        } else if x < best[0] {
+            best[0] = x;
+        }
+    }
+    best.pop()
+}
+
+fn __one_by_one_greatest<T>(it: iter<T>) -> option<T> {
+    let mut best: vec<T> = [];
+    for x in it {
+        if len(best) == 0 {
+            best.push(x);
+        } else if x >= best[0] {
+            best[0] = x;
+        }
+    }
+    best.pop()
+}
+
+fn __one_by_one_least_by_key<T, K>(it: iter<T>, key: fn(&T) -> K) -> option<T> {
+    let mut best: vec<T> = [];
+    let mut least: vec<K> = [];
+    for x in it {
+        let next = key(&x);
+        if len(best) == 0 {
+            best.push(x);
+            least.push(next);
+        } else if next < least[0] {
+            best[0] = x;
+            least[0] = next;
+        }
+    }
+    best.pop()
+}
+
+fn __one_by_one_greatest_by_key<T, K>(it: iter<T>, key: fn(&T) -> K) -> option<T> {
+    let mut best: vec<T> = [];
+    let mut greatest: vec<K> = [];
+    for x in it {
+        let next = key(&x);
+        if len(best) == 0 {
+            best.push(x);
+            greatest.push(next);
+        } else if next >= greatest[0] {
+            best[0] = x;
+            greatest[0] = next;
+        }
+    }
+    best.pop()
+}
+
+fn __one_by_one_least_by<T, R>(it: iter<T>, order: fn(&T, &T) -> R) -> option<T> {
+    let mut best: vec<T> = [];
+    for x in it {
+        if len(best) == 0 {
+            best.push(x);
+        } else if __is_least(order, &x, &best[0]) {
+            best[0] = x;
+        }
+    }
+    best.pop()
+}
+
+fn __one_by_one_greatest_by<T, R>(it: iter<T>, order: fn(&T, &T) -> R) -> option<T> {
+    let mut best: vec<T> = [];
+    for x in it {
+        if len(best) == 0 {
+            best.push(x);
+        } else if __is_greatest(order, &x, &best[0]) {
+            best[0] = x;
+        }
+    }
+    best.pop()
+}

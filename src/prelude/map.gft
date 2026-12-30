@@ -308,3 +308,31 @@ fn entry<K, V>(m: &mut map<K, V>, key: K) -> Entry<&mut V, K, V> {
 fn reserve<K, V>(x: &mut map<K, V>, more: i64) {}
 
 fn shrink_to_fit<K, V>(x: &mut map<K, V>) {}
+// The value under a key where it is, only to look at it.
+fn get_seen<K, V>(m: &map<K, V>, key: &K) -> option<&mut V> {
+    m.values.get_seen(__find(m, key, __hash(key)))
+}
+
+// The places of all values, only to look at them.
+fn values_seen<K, V>(m: &map<K, V>) -> vec<&mut V> {
+    m.values.take_seen(len(m.values))
+}
+
+// The map with its entries the other way round, for a loop that takes one after the other out
+// of it with `__map_next`. Nobody looks for a key in it any more.
+fn __map_apart<K, V>(m: map<K, V>) -> map<K, V> {
+    let mut m = m;
+    m.keys.reverse();
+    m.values.reverse();
+    m
+}
+
+fn __map_next<K, V>(m: &mut map<K, V>) -> option<(K, V)> {
+    match m.keys.pop() {
+        some(k) => match m.values.pop() {
+            some(v) => some((k, v)),
+            none => none,
+        },
+        none => none,
+    }
+}

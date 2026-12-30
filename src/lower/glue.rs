@@ -113,6 +113,12 @@ impl Lowerer<'_> {
             self.out
                 .push(Stmt::If(is_alive, vec![Stmt::Do(call)], Vec::new()));
         }
+        if let Ty::Named("deque", [elem]) = ty {
+            if self.types.shows_end(*elem) {
+                self.drop_backwards(place.word(0), *elem)?;
+                return self.drop_value(&place.part(1, 1), Ty::Vec(elem));
+            }
+        }
         let tag = self.tag(ty, &place)?;
         self.for_members(ty, &tag, |s, _, parts| {
             for p in parts {
@@ -120,6 +126,32 @@ impl Lowerer<'_> {
             }
             Ok(())
         })
+    }
+
+    /// Frees a list from its last element to the first: the first list of a `deque` goes the
+    /// other way round.
+    fn drop_backwards(&mut self, list: Expr, elem: Ty) -> R<()> {
+        let step = 8 * self.layouts.stride(elem)? as i64;
+        let list = self.steady(list);
+        let at = self.word_local();
+        let stmts = self.aside(|s| {
+            let bytes = Expr::bin(Bin::Mul, list.clone().len(), Expr::Const(step));
+            s.set(at, Expr::bin(Bin::Add, add(list.clone(), 8), bytes));
+            let body = s.aside(|s| {
+                s.set(at, add(Expr::Get(at), -step));
+                s.drop_value(&Place::at(Expr::Get(at)), elem)
+            })?;
+            s.out.push(Stmt::Loop {
+                cond: Expr::bin(Bin::Ne, Expr::Get(at), add(list.clone(), 8)),
+                body,
+                next: Vec::new(),
+            });
+            let free = s.runtime("__drop_list", vec![list.clone()]);
+            s.out.push(Stmt::Do(free));
+            Ok(())
+        })?;
+        self.out.push(Stmt::If(list, stmts, Vec::new()));
+        Ok(())
     }
 
     /// Frees the elements from the address in `at` on, and the list.

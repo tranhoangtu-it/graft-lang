@@ -42,6 +42,31 @@ pub(super) fn only_looks(name: &str) -> bool {
     SAYS_NOTHING.contains(&name) && name != "into_iter"
 }
 
+/// Whether a function of an `Option` or a `Result` takes the value in it over.
+pub(super) fn takes_out(function: &str) -> bool {
+    matches!(
+        function,
+        "map"
+            | "map_or"
+            | "map_or_else"
+            | "map_err"
+            | "and_then"
+            | "and"
+            | "or"
+            | "or_else"
+            | "filter"
+            | "zip"
+            | "is_some_and"
+            | "is_none_or"
+            | "is_ok_and"
+            | "ok"
+            | "ok_or"
+            | "ok_or_else"
+            | "unwrap_or"
+            | "unwrap_or_else"
+    )
+}
+
 /// The names of the types of Rust that go by another one here.
 pub(super) const TYPES: [&str; 7] = [
     "String", "Vec", "Option", "Result", "HashMap", "HashSet", "VecDeque",
@@ -600,7 +625,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             args.insert(0, first);
             return Ok(method(last, args, &[]));
         }
-        ("mem", "replace", 2) | ("mem", "take", 1) => last,
+        ("mem", "replace", 2) | ("mem", "take" | "drop", 1) => last,
         ("cmp", "max_by", 3) => "std::max_of_by",
         ("cmp", "min_by", 3) => "std::min_of_by",
         ("cmp", "max_by_key", 3) => "std::max_of_by_key",
@@ -747,7 +772,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         && (TAKES_ONE.contains(&name) || TAKES_NONE.contains(&name));
     let receiver = match goes_on {
         true => call(".by_ref", vec![place_of(receiver)]),
-        false if is_added => receiver,
+        false if is_added || changes::is_new_lent(&receiver) => receiver,
         false => place_of(receiver),
     };
     args.insert(0, receiver);
@@ -1420,7 +1445,13 @@ pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
         "std::iter::repeat",
         "std::iter::repeat_with",
     ];
-    const ONE_BY_ONE: [&str; 4] = [".cycle", ".by_ref", ".scan", ".inspect"];
+    const ONE_BY_ONE: [&str; 5] = [
+        ".cycle",
+        ".by_ref",
+        ".scan",
+        ".inspect",
+        crate::ast::ONE_BY_ONE,
+    ];
     match n.kind {
         Kind::Range => n.val == "a..",
         Kind::Call if SOURCES.contains(&&*n.val) || ONE_BY_ONE.contains(&&*n.val) => true,
@@ -1438,7 +1469,35 @@ pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
 pub(super) fn has_function(n: &Node) -> bool {
     n.kind == Kind::Call
         && n.val.starts_with('.')
-        && (n.kids[1..].iter().any(|k| k.kind == Kind::Lambda) || has_function(&n.kids[0]))
+        && (n.kids[1..].iter().any(|k| k.kind == Kind::Lambda)
+            || calls_each(&n.val) && n.kids.len() == 2 && n.kids[1].kind != Kind::Int
+            || has_function(&n.kids[0]))
+}
+
+/// Whether what is given to a function is one that is called for each value: it can be there by
+/// its name, as in `list.map(double)`.
+fn calls_each(function: &str) -> bool {
+    let known = [
+        ".map",
+        ".filter",
+        ".filter_map",
+        ".flat_map",
+        ".take_while",
+        ".skip_while",
+        ".map_while",
+        ".inspect",
+    ];
+    known.contains(&function)
+}
+
+/// The value that a lambda with this body gives, unless there are several.
+pub(super) fn last_value(body: &mut Node) -> Option<&mut Node> {
+    let last = body.kids.last_mut()?;
+    match last.kind {
+        Kind::Return | Kind::ExprStmt => last.kids.first_mut(),
+        _ => Some(last),
+    }
+    .filter(|v| v.kind == Kind::Call)
 }
 
 /// Whether the last call makes a list of a text, which no type of a program would do under
@@ -1612,7 +1671,12 @@ impl Parser {
                 _ => return Ok(()),
             }
             self.bump()?;
-            self.lends |= self.eat(&T::Mut)? && is_ref;
+            let changes = self.eat(&T::Mut)? && is_ref;
+            self.refs += usize::from(is_ref);
+            // `ref` leaves the value where it is, which shows if it has a function `drop`.
+            if changes || is_ref && self.beside.ends {
+                self.lends = Some(changes || self.lends == Some(true));
+            }
         }
     }
 

@@ -476,6 +476,36 @@ impl Parser {
         if begins_here && self.iter_lends && kids.len() == 1 && name == "enumerate" {
             self.counted_until = end;
         }
+        let only_seen = matches!(name, "iter" | "as_ref" | "as_deref");
+        if only_seen && kids.len() == 1 && self.beside.ends {
+            self.seen_until = end;
+        }
+        if name == "iter" && kids.len() == 1 {
+            self.looked_until = end;
+        }
+        // Rust goes through what is only looked at by the position, and asks the first side for
+        // no more values than the second one has.
+        if let ("zip", [_, other]) = (name, &mut kids[..]) {
+            let is_made = matches!(other.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat);
+            if is_made && self.toks[self.pos - 2].end == self.looked_until {
+                let span = other.span;
+                let list = std::mem::replace(other, Node::new(Kind::Block, "", vec![]));
+                *other = Node::new(Kind::Ref, "&", vec![list]).at(span);
+            }
+        }
+        // The other list is gone then as well.
+        if let ("zip" | "chain", true, [_, other]) = (name, self.beside.ends, &mut kids[..]) {
+            let is_seen = self.toks[self.pos - 2].end == self.seen_until;
+            if habits::is_place(other) {
+                let span = other.span;
+                let list = std::mem::replace(other, Node::new(Kind::Block, "", vec![]));
+                let (kind, how) = match is_seen {
+                    true => (Kind::Ref, "&"),
+                    false => (Kind::Call, crate::ast::ONE_BY_ONE),
+                };
+                *other = Node::new(kind, how, vec![list]).at(span);
+            }
+        }
         Self::without_orders(&mut kids);
         self.one_after_the_other(name, &mut kids);
         // Rust gives an `Option` there.
@@ -516,6 +546,22 @@ impl Parser {
             }
             false => name,
         };
+        // `node.next.as_ref().map(f)` does so as well.
+        let stays_there = matches!(name, "as_ref" | "as_deref")
+            && self.beside.ends
+            && is_place
+            && *self.peek() == T::Dot
+            && matches!(self.peek2(), T::Ident(w) if habits::takes_out(w));
+        let may_be_list = |n: &Node| {
+            habits::is_place(n) || matches!(n.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat)
+        };
+        let is_list = kids.len() == 1 && may_be_list(&kids[0]);
+        // What such a lambda takes along goes away with its thread, which can show.
+        let takes_along = |n: &Node| {
+            let is_thread = matches!(&*n.val, "thread::spawn" | "std::thread::spawn");
+            is_thread && n.kids.first().is_some_and(|f| f.val == "move")
+        };
+        let is_thread = self.beside.ends && kids.len() == 1 && takes_along(&kids[0]);
         let places_in = elements::list_of(&kids).filter(|_| self.beside.maps);
         if let Some(list) = &places_in {
             elements::by_position_alone(name, &mut kids, list);
@@ -528,10 +574,16 @@ impl Parser {
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
+            _ if stays_there && kids.len() == 1 => Node::new(Kind::Call, crate::ast::AS_REF, kids),
+            // The list stays until the statement is over, which can show.
+            "iter" if self.beside.ends && is_list && !is_place && *self.peek() == T::Dot => {
+                Node::new(Kind::Ref, "&", kids)
+            }
             // The list goes away with what is done to it, which can show.
-            "into_iter" if self.beside.ends && is_place && *self.peek() == T::Dot => {
+            "into_iter" if self.beside.ends && is_list && *self.peek() == T::Dot => {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
+            "join" if is_thread => habits::call(".join", kids),
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             // `chars.as_str()`: the text that is still to come. It is made here, so there is
             // nothing to be lent.
@@ -586,12 +638,6 @@ impl Parser {
             }
         }
         if name == "collect" && matches!(&*n.val, ".all_ok" | ".all_some") {
-            let list = n.kids.swap_remove(0);
-            let list = match habits::is_lazy(&list, self.beside.next) {
-                true => habits::call(".to_vec", vec![list]),
-                false => list,
-            };
-            n.kids.push(list);
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
@@ -599,7 +645,7 @@ impl Parser {
         let goes_through = match self.peek() {
             T::LBrace => true,
             T::Dot => matches!(self.peek2(), T::Ident(w)
-                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
+                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get" | "len" | "is_sorted" | "cmp" | "partial_cmp")),
             _ => false,
         };
         // `list.pop().into_iter().collect()`: what a function gives may be an `option`.
@@ -618,6 +664,9 @@ impl Parser {
             && n.val
                 .strip_prefix('.')
                 .is_some_and(|f| self.is_own_function(f));
+        if is_list && !is_done && !is_own && habits::has_function(&n) {
+            self.collected = n.span.end;
+        }
         let n = match is_own || is_list && is_done || is_lazy {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
@@ -846,6 +895,13 @@ impl Parser {
         self.returned = returned;
         self.known.truncate(known);
         self.lambdas -= 1;
+        // A chain that is given away as it is would not have been gone through in Rust.
+        if let Some(value) = habits::last_value(&mut body).filter(|v| v.span.end == self.collected)
+        {
+            let list = std::mem::replace(value, Node::new(Kind::Block, "", vec![]));
+            let span = list.span;
+            *value = Node::new(Kind::Call, ".to_vec", vec![list]).at(span);
+        }
         body.val = gives;
         let end = body.span.end;
         kids.push(body);
@@ -1269,7 +1325,7 @@ impl Parser {
 }
 
 /// `base.path`, joined to the name or the field path that `base` ends in.
-fn field(base: Node, path: &str) -> Node {
+pub(super) fn field(base: Node, path: &str) -> Node {
     let base = changes::place_of(base);
     match base.kind {
         Kind::Var => Node::new(Kind::Var, format!("{}.{path}", base.val), vec![]),

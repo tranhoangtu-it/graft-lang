@@ -139,6 +139,9 @@ impl Checker<'_> {
         if is_scope {
             self.leave_scope(cx);
         }
+        if n.val == "move" && self.sigs.has_destructors() {
+            self.goes_with_lambda(n, once.is_some(), cx);
+        }
         let around = Self::used_around(first, mark, cx);
         for a in &around {
             cx.note_use(a.var, &a.path);
@@ -152,6 +155,11 @@ impl Checker<'_> {
                 "`{name}` gives its values one by one, which it does in the function it was made in and not in a lambda; give a value a name before it, `let x = {name}.next();`, or count in a variable: `let mut next = 0;`"
             );
             self.error(cx, "E0801", n, msg, None);
+        }
+        let at = std::ptr::from_ref(n) as usize;
+        for a in around.iter().filter(|a| a.changes) {
+            let place = cx.named(a.var, &a.path);
+            cx.changed_by.push((at, place));
         }
         // Lowering keeps what a lambda changes where both find it.
         let changed: HashSet<&str> = around
@@ -172,9 +180,7 @@ impl Checker<'_> {
             let function = Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak());
             return Some(Ty::with_args("once", &[function]));
         }
-        // And in which order several of them do something shows.
         let is_acting = cx.acts || cx.unseen || !changed.is_empty();
-        cx.has_acting |= is_acting;
         let args = if is_acting { ACTS } else { &[] };
         let stays = cx.acts || !around.is_empty();
         // One that is kept gets copies of what it uses, so it may outlive the function.

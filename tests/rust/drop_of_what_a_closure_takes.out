@@ -1,0 +1,44 @@
+-- closure var
+drop x
+got x
+end
+-- named fn
+drop x
+got x
+end
+-- option map
+drop h2
+popped Some("h2")
+end
+-- option map block
+in map h2
+drop h2
+popped Some(2)
+end
+-- option and then
+drop h2
+popped Some("h2")
+end
+-- unwrap or else
+handling e
+drop e
+value fallback
+drop e2
+value 2
+end
+drop fallback
+-- map or
+drop m1
+len 2
+len 7
+drop m3
+len 2
+end
+-- result map
+drop r1
+len Ok(2)
+drop e1
+err Err(2)
+ok true
+end
+drop k1

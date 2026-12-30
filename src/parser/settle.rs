@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use crate::ast::{gives_nothing, is_static, is_value, Kind, Node};
+use crate::ast::{gives_nothing, is_static, is_value, Kind, Node, LAST};
 use crate::names;
 use crate::template;
 use crate::types::is_tuple;
@@ -319,6 +319,17 @@ fn block(b: &mut Node, tail: Tail) {
     let count = b.kids.len();
     for (i, s) in b.kids.iter_mut().enumerate() {
         let last = i + 1 == count;
+        if s.kind == Kind::ExprStmt && s.val == LAST {
+            match last && tail != Tail::Nobody {
+                true => {
+                    let comments = mem::take(&mut s.comments);
+                    let value = s.kids.swap_remove(0);
+                    *s = value.with_comments(comments);
+                }
+                false if !last => s.val.clear(),
+                false => {}
+            }
+        }
         if s.kind == Kind::Return && s.kids.first().is_some_and(has_branches) {
             let comments = mem::take(&mut s.comments);
             let value = s.kids.swap_remove(0);
@@ -497,7 +508,9 @@ fn expr(n: &mut Node) {
         && n.kind == Kind::Call
         && habits::is_new_entry(&n.kids[0])
         && !changes::is_known_change(&n.val[1..]);
-    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) && !is_added {
+    // What is made for a function to look at stays longer than what it takes.
+    let is_seen = n.kind == Kind::Call && n.kids.first().is_some_and(changes::is_new_lent);
+    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) && !is_added && !is_seen {
         let base = changes::place_of(n.kids.remove(0));
         n.kids.insert(0, base);
     }

@@ -88,6 +88,7 @@ pub(super) struct Body<'a> {
     inner: Vec<Func>,
     around: Option<Around<'a>>,
     doors: Vec<Door>,
+    frames: Vec<usize>,
 }
 
 impl<'a> Body<'a> {
@@ -109,6 +110,7 @@ impl<'a> Body<'a> {
             inner: Vec::new(),
             around: None,
             doors: Vec::new(),
+            frames: Vec::new(),
         }
     }
 }
@@ -133,6 +135,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.inner, &mut other.inner);
         swap(&mut self.around, &mut other.around);
         swap(&mut self.doors, &mut other.doors);
+        swap(&mut self.frames, &mut other.frames);
     }
 
     /// Lowers a function that stands inside of the current one.
@@ -269,7 +272,7 @@ impl<'a> Lowerer<'a> {
                 let place = self.lent(words.remove(0), *inner)?;
                 self.declare_seen(names, ty, place, Self::name_place)?;
             } else {
-                self.declare_all(names, ty, words)?;
+                self.declare_given(names, ty, words)?;
             }
         }
         if self.ret == Ty::Unit {
@@ -323,6 +326,7 @@ impl<'a> Lowerer<'a> {
                 place: v.place.clone(),
                 ty: v.ty,
                 owner: None,
+                held: false,
             }));
         }
         let Some(mut outer) = self.outer.pop() else {
@@ -365,6 +369,7 @@ impl<'a> Lowerer<'a> {
             place,
             ty: spot.ty,
             owner: None,
+            held: false,
         }))
     }
 

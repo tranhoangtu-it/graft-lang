@@ -1,0 +1,35 @@
+tick 1
+tick 2
+tick 1
+Some(3)
+tick 1
+tick 2
+tick 1
+[Some(1), Some(2)]
+tick 1
+tick 2
+tick 1
+true
+tick 1
+tick 2
+tick 1
+tick 3
+tick 2
+tick 1
+total 3
+tick 4
+tick 3
+tick 2
+tick 1
+total 4
+Some(16)
+Some(5)
+free 1
+free 2
+Some(20)
+free 1
+Some(0)
+job over
+got 10
+job over
+got 20
