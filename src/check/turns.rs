@@ -112,6 +112,19 @@ const CUTS: [&str; 24] = [
     "nth_back",
 ];
 
+/// Which of them give the values themselves again.
+const PICKS: [&str; 9] = [
+    "filter",
+    "take",
+    "skip",
+    "take_while",
+    "skip_while",
+    "step_by",
+    "enumerate",
+    "zip",
+    "chain",
+];
+
 /// Whose own work is done by the functions of the type of the values.
 const BY_TYPE: [&str; 7] = [
     "sum",
@@ -306,6 +319,12 @@ fn order_by<'n>(n: &'n Node, by_one: bool, sigs: &Signatures) -> Order<'n> {
     // The sides of a `zip` are asked one by one either way.
     let mut all = order_by(&n.kids[0], first_by_one, sigs);
     let is_cut = CUTS.contains(&function);
+    // A list of some of the values has copies of them, and a loop can look at them where they are.
+    if PICKS.contains(&function) {
+        let elem = n.kids[0].ty.get().and_then(|t| t.target().element());
+        let has_none = |t: Ty| sigs.without_copy(t).is_some() || sigs.has_object(t).is_some();
+        all.is_told |= elem.is_some_and(has_none);
+    }
     // What is given to the function is worked out when the chain is made.
     if !all.marks.is_empty() {
         for k in n.kids[1..].iter().filter(|k| !is_function(k)) {

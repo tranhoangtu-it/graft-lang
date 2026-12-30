@@ -239,3 +239,29 @@ fn main() {
         );
     }
 }
+
+/// The elements are looked at where they are, so nothing may change the list on the way.
+#[test]
+fn a_list_is_not_changed_while_a_chain_goes_through_it() {
+    let refused = [
+        "for s in v.map(|s| s + v[0]) { v.push(s); }",
+        "for s in v.map(|s| { print(s); s }) { v = [s]; }",
+        "for i in [0, 1].map(|i| v[i]) { v.push(i); }",
+        "v.map(|s| { print(s); s }).for_each(|s| { v.push(s); });",
+    ];
+    let fine = [
+        "let all = v.map(|s| s + v[0]).to_vec(); for s in all { v.push(s); }",
+        "for s in v.map(|s| s + \"!\") { v.push(s); }",
+        "for i in (0..n).map(|i| v[i]) { n += i.len(); }",
+        "for s in v.map(|s| s + v[0]) { other.push(s); }",
+    ];
+    let main = |body: &str| {
+        format!("fn main() uses io {{ let mut v = [\"a\" + \"b\", \"c\" + \"d\"]; let mut other: vec<string> = []; let mut n = 2; {body} print(v, n, other); }}")
+    };
+    for body in refused {
+        assert_eq!(diag_codes(&main(body)), ["E0404"], "{body}");
+    }
+    for body in fine {
+        assert_eq!(diag_codes(&main(body)), Vec::<String>::new(), "{body}");
+    }
+}

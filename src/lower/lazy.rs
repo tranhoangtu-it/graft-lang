@@ -397,10 +397,8 @@ impl<'a> Lowerer<'a> {
             // One of a range stays one if that is what comes out.
             let is_range = self.ty(n)?.target().is_range();
             match of_list(name).filter(|_| !is_range) {
-                Some("rev") if check::is_loud(&n.kids[0], self.sigs) => {
-                    return self.open_back(&n.kids[0]);
-                }
-                Some("rev") | None => {}
+                Some("rev") => return self.open_back(&n.kids[0]),
+                None => {}
                 // The next value can be looked at in what is kept only.
                 Some("peekable") => return self.open(&n.kids[0]),
                 Some(function) => return self.stage(n, function, types).map(Rc::new),
