@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -120,6 +120,41 @@ fn starts_over(name: &str) -> bool {
         .iter()
         .any(|first| name.starts_with(first))
         && name != "abs_diff"
+}
+
+/// The kind of number that a function of the library gives in Rust, called as `written` for a
+/// value of type `of`, where the library gives another one: that, and what it is.
+fn kind_given(written: &str, full: &str, ret: Ty, of: Option<Ty>) -> Option<(Ty, Ty)> {
+    // How many bits there are, and digits.
+    const SMALL: [&str; 9] = [
+        "count_ones",
+        "count_zeros",
+        "leading_zeros",
+        "leading_ones",
+        "trailing_zeros",
+        "trailing_ones",
+        "ilog2",
+        "ilog10",
+        "to_digit",
+    ];
+    let name = full.strip_prefix("std::")?.rsplit("::").next()?;
+    if SMALL.contains(&name) {
+        return Some((Ty::I64, Ty::Int(Whole::U32)));
+    }
+    if name == "abs" && written.ends_with("unsigned_abs") {
+        let to = match of? {
+            // 5i64 is one without a kind as well: its suffix says nothing new.
+            Ty::I64 | Ty::Unkinded(_) => U64,
+            Ty::Int(Whole::I8) => Ty::Int(Whole::U8),
+            Ty::Int(Whole::I16) => Ty::Int(Whole::U16),
+            Ty::Int(Whole::I32) => Ty::Int(Whole::U32),
+            _ => return None,
+        };
+        return Some((ret, to));
+    }
+    // Asked of a number without a sign, the answer about a length is one again.
+    let stays = of == Some(LEN) && full.starts_with("std::u64::") && !starts_over(name);
+    stays.then_some((U64, LEN))
 }
 
 /// Where to look for a function that the module of a type does not have: any collection
@@ -519,14 +554,15 @@ impl<'s> Checker<'s> {
         if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
             return None;
         }
-        let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
-        let stays = of_length && callee.full.starts_with("std::u64::") && !starts_over(name);
+        let kind = match self.sigs.runtime {
+            true => None,
+            false => kind_given(&n.val, &callee.full, callee.sig.ret, of),
+        };
         let made = self.call_function(n, name, callee, first, want, cx)?;
-        if !stays {
+        let Some((from, to)) = kind else {
             return Some(made);
-        }
-        // Asked of a number without a sign, the answer is a length again.
-        let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
+        };
+        let made = cx.resolve(made).map(&mut |t| (t == from).then_some(to));
         cx.note(n, made);
         Some(made)
     }
@@ -855,6 +891,11 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let sig = callee.sig;
         self.count(n, name, sig.params.len(), cx)?;
+        if callee.full.split("::").next() != Some(crate::defs::LIBRARY) {
+            for (a, param) in n.kids.iter().zip(&sig.params) {
+                self.has_room_in(a, *param, cx);
+            }
+        }
         if callee.full == "std::string::push" {
             // A number is a byte, and a character is all bytes it takes.
             let added = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;

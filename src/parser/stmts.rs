@@ -466,6 +466,7 @@ impl Parser {
             init.val == ".bytes" && init.kids.first().is_some_and(|t| t.kind != Kind::Str);
         if of_place && !mutable && !has_parts && self.is_only_indexed(&name) {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
+            self.seen_as_bytes.push(name.clone());
         }
         if mutable {
             init = self.moves_from(&name, init);

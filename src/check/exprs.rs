@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::types::{is_tuple, Ty, BIG, I128, RANGE, SEALED_TYPES, U128};
+use crate::types::{is_tuple, Ty, BIG, I128, LEN, RANGE, SEALED_TYPES, U128, U64};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
@@ -187,6 +187,10 @@ impl<'s> Checker<'s> {
             "-" => ty.is_whole() || ty.has_point() || ty == BIG || Self::is_numeric(ty, cx),
             _ => ty.is_whole() || ty == Ty::Bool,
         };
+        if fits && n.val == "!" && !self.sigs.runtime && (ty == LEN || cx.is_position(ty)) {
+            // The upper bits of a length are 0, so it is no length any more, as with `wrapping_neg`.
+            return Some(U64);
+        }
         if fits {
             return Some(ty);
         }
@@ -499,6 +503,7 @@ impl<'s> Checker<'s> {
                         }
                         let got = c.expect(v, want, &what, cx);
                         let param = def.members[at].slots[0].ty;
+                        c.has_room_in(v, param, cx);
                         let place = def.generics.iter().position(|g| Ty::Param(g) == param);
                         if let (Some(place), Some(Ty::Vec(_))) = (place, got.map(|g| cx.resolve(g)))
                         {

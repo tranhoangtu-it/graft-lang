@@ -27,6 +27,53 @@ fn what_would_break_memory_or_types_is_refused() {
     }
 }
 
+/// A number as it is written has to fit into the type that somebody declared for it, as in Rust.
+#[test]
+fn a_number_without_room_in_its_declared_type_is_refused() {
+    let refused = [
+        "let x = 300i8;",
+        "let x = 128i8;",
+        "let x = 0x1_0000u16;",
+        "let x = 4294967296u32;",
+        "let x: u8 = 256;",
+        "let x: u8 = -1;",
+        "let x: i8 = 0x80;",
+        "let x: i32 = -2147483649;",
+        "let x: usize = -1;",
+        "let x: vec<vec<u8>> = [[1], [2, 300]];",
+        "let x: [u16; 9] = [65536; 9];",
+        "let x: (u8, option<i8>) = (1, some(128));",
+        "let x: u8 = if c { 1 } else { match c { true => 2, _ => 1000 } };",
+        "let x = small(256);",
+        "let x = short(&[1, 40000]);",
+        "let x = P { a: 1, b: -129 };",
+        "let x = E::A(70000);",
+    ];
+    let known = "struct P { a: u8, b: i8 }\nenum E { A(u16) }\nfn small(n: u8) -> u8 { n }\nfn short(v: &[i16]) -> i64 { len(v) }\n";
+    let source = |body: &str| format!("{known}fn main() {{ let c = len(\"a\") > 0; {body} }}\n");
+    for body in refused {
+        assert_eq!(diag_codes(&source(body)), ["E0003"], "{body}");
+    }
+    assert_eq!(diag_codes("const K: u8 = 256;"), ["E0003"]);
+    for ret in ["256", "return 256;"] {
+        let of_function = format!("fn f() -> u8 {{ {ret} }}\n");
+        assert_eq!(diag_codes(&of_function), ["E0003"], "{ret}");
+    }
+    let fine = [
+        "let x = -128i8;",
+        "let x = 4294967295u32;",
+        "let x: i8 = -128;",
+        "let x: u64 = 18446744073709551615;",
+        "let x: u8 = 300 as u8;",
+        "let x: i32 = 0x7fff_ffff;",
+        // Only its use says that this is a `u8`, which nobody declared.
+        "let mut x = 0; x += small(1); if x < 256 { x += 300; }",
+    ];
+    for body in fine {
+        assert!(diag_codes(&source(body)).is_empty(), "{body}");
+    }
+}
+
 /// A type that is written where Graft has no room for it says what is read there, so the error
 /// says where to write it instead.
 #[test]

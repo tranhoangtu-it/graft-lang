@@ -22,6 +22,7 @@ mod iterators;
 mod json;
 mod lambdas;
 mod lending;
+mod literals;
 mod matches;
 mod objects;
 mod operators;
@@ -553,6 +554,9 @@ impl<'s> Checker<'s> {
                 self.mismatch(&cx, &item.kids[1], want, got, "constant");
             }
         }
+        if !self.sigs.runtime {
+            self.has_room_in(&item.kids[1], want, &cx);
+        }
         if self.diags.len() == before {
             let module = defs::module_of(&item.val);
             if let Err((at, msg)) = evaluate(self.sigs, module, &item.kids[1], want) {
@@ -607,6 +611,9 @@ impl<'s> Checker<'s> {
         cx.path = vec![(Kind::Fn, 3)];
         let body = &f.kids[3];
         self.block(body, &mut cx);
+        if !self.sigs.runtime {
+            self.has_room_in(body, cx.ret, &cx);
+        }
         if f.kids[1].val == crate::ast::NEVER && cx.flow.reachable {
             let msg = format!(
                 "function `{}` is declared not to come back (`-> !`), but its end can be reached",
