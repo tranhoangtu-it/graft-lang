@@ -214,11 +214,17 @@ fn calls_of<'n>(n: &'n Node, is_lent: bool, called: &mut Vec<&'n str>) -> bool {
         }
     }
     let mut changes = false;
+    let mut is_lent = is_lent;
     if n.kind == Kind::Call {
         let name = last_part(without_types(&n.val).0).trim_start_matches('.');
         let is_static = || root(n).starts_with(|c: char| c.is_ascii_uppercase());
         changes = CHANGES.contains(&name) && (is_lent || is_static());
         called.push(name);
+        // `COUNT.with(|c| c.set(1))`: the lambda is lent what a `static` holds.
+        if matches!(name, "with_local" | "with_borrow_mut") {
+            changes |= name == "with_borrow_mut";
+            is_lent = true;
+        }
     }
     for k in &n.kids {
         changes |= calls_of(k, is_lent, called);

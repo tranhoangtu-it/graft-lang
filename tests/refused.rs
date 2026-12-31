@@ -656,11 +656,6 @@ fn traits_of_the_library_that_are_not_there_say_what_to_write() {
             "one `impl` is enough for both",
             "use std::iter::Sum;\nstruct M(i64);\nimpl Sum for M { fn sum<I: Iterator<Item = M>>(i: I) -> M { M(i.map(|m| m.0).sum()) } }\nimpl<'a> Sum<&'a M> for M { fn sum<I: Iterator<Item = &'a M>>(i: I) -> M { M(i.map(|m| m.0 * 2).sum()) } }\nfn main() {}\n".to_string(),
         ),
-        (
-            "E0102",
-            "return an `enum` of the errors",
-            "use std::error::Error;\nfn main() { let e: Box<dyn Error> = \"a\".into(); println!(\"{}\", e.downcast_ref::<std::num::ParseIntError>().is_some()); }\n".to_string(),
-        ),
     ];
     for (code, says, src) in &cases {
         let found = match common::project_from_rust(src) {

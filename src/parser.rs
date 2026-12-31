@@ -437,11 +437,13 @@ fn parse_written(
         if !errors.is_empty() && modules.is_none() && !is_alone {
             let mut again = lex_all(src, &mut Vec::new());
             without_pointers(&mut again);
-            thread_locals::as_statics(&mut again);
-            let found = modules::unwrap(&mut again, module, &beside.names, true);
-            if let Ok(inside) = nested::flatten(&mut again, module, &found.tests, &beside.names) {
-                errors = finish_reading(&mut again);
-                (toks, modules) = (again, Some(inside));
+            if thread_locals::as_statics(&mut again).is_empty() {
+                let found = modules::unwrap(&mut again, module, &beside.names, true);
+                let inside = nested::flatten(&mut again, module, &found.tests, &beside.names);
+                if let Ok(inside) = inside {
+                    errors = finish_reading(&mut again);
+                    (toks, modules) = (again, Some(inside));
+                }
             }
         }
     }
@@ -542,7 +544,6 @@ fn parse_written(
     })
 }
 
-/// Brings what only Rust writes, such as modules and imports, into the form that is read here.
 /// Takes what declares nothing here out of the way.
 fn without_pointers(toks: &mut [Token]) {
     // `*const T` declares nothing.
@@ -554,6 +555,7 @@ fn without_pointers(toks: &mut [Token]) {
     }
 }
 
+/// Brings what only Rust writes, such as modules and imports, into the form that is read here.
 /// The modules inside of the file `module` are what is left to do for its items.
 fn read_as_rust(
     toks: &mut Vec<Token>,
