@@ -40,7 +40,7 @@ Any type goes to JSON and back without a derive, and a server, other programs an
 struct Task { id: i64, title: String }
 
 fn main() -> Result<(), String> {
-    let mut tasks: Vec<Task> = read_file("tasks.json").and_then(|t| from_json(t)).unwrap_or([]);
+    let mut tasks: Vec<Task> = read_file("tasks.json").map_err(|e| e.to_string()).and_then(|t| from_json(t)).unwrap_or([]);
     let done = Command::new("git").args(["log", "-1"]).output()?;
     print(String::from_utf8_lossy(&done.stdout), DateTime::now().year, args().len());
     serve("127.0.0.1:8080", |req| match (req.method, req.path) {

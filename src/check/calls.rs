@@ -1079,6 +1079,11 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0102", n, msg, Some(fix));
             return;
         }
+        if let Some(why) = foreign::after_panic(name) {
+            let msg = format!("there is no `{name}`: {why}");
+            self.error(cx, "E0102", n, msg, None);
+            return;
+        }
         if let Some(why) = foreign::without(name).filter(|_| method) {
             self.error(cx, "E0102", n, format!("there is no `{name}`; {why}"), None);
             return;

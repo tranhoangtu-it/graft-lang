@@ -1,0 +1,11 @@
+Ok(42)
+Err(Custom { kind: Other, error: "one" })
+3
+Some(NotFound)
+[2, 3]
+2 2
+["entity not found", "one"]
+true
+Ok(9)
+Err(NotFound)
+one

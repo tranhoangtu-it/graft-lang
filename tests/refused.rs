@@ -1,7 +1,7 @@
 //! What must be refused, or stop with an error: cases no other test holds.
 mod common;
 
-use common::{diag_codes, run_full};
+use common::{compile, diag_codes, run_full};
 
 fn main_of(body: &str) -> String {
     format!("fn main() uses io {{\n{body}\n}}\n")
@@ -699,5 +699,30 @@ fn a_type_that_is_not_known_is_not_asked_for() {
     ];
     for (src, code) in cases {
         assert_eq!(diag_codes(&src), [code], "{src}");
+    }
+}
+
+/// A panic ends the program, so what goes on after one, or does something before the end, is
+/// refused with what to write instead.
+#[test]
+fn nothing_catches_a_panic() {
+    for (what, says) in [
+        (
+            "let r = std::panic::catch_unwind(|| 1); println!(\"{}\", r.is_err());",
+            "give a `Result`",
+        ),
+        (
+            "std::panic::set_hook(Box::new(|_| {}));",
+            "std::process::exit",
+        ),
+    ] {
+        let src = format!("fn main() {{ {what} }}\n");
+        let found = compile(&src).expect_err("it is refused");
+        let first = found[0].to_human();
+        assert!(
+            first.starts_with("error[E0102]: there is no `std::panic::"),
+            "{first}"
+        );
+        assert!(first.contains(says), "{first}");
     }
 }

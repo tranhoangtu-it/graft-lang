@@ -101,19 +101,20 @@ fn __remove_env(name: &string) {
     __free(wide);
 }
 
-fn current_dir() -> result<string, string> uses io {
+fn current_dir() -> result<string, IoError> uses io {
     let block = __alloc(65536);
     let units = __call(__foreign("kernel32.dll", "GetCurrentDirectoryW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let code = __last_error();
     if units == 0 || units >= 32768 {
         __free(block);
-        return err("cannot find the current folder");
+        return err(__io_error("cannot find the current folder", code));
     }
     let path = __from_wide(block, units);
     __free(block);
     ok(path)
 }
 
-fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
+fn set_current_dir<P>(path: &P) -> result<unit, IoError> uses io {
     let path = to_string(path);
     let wide = __wide(path);
     let done = __is_true(__call(__foreign("kernel32.dll", "SetCurrentDirectoryW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
@@ -126,13 +127,14 @@ fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
 }
 
 // The program that runs.
-fn current_exe() -> result<string, string> uses io {
+fn current_exe() -> result<string, IoError> uses io {
     let block = __alloc(65536);
     let units = __call(__foreign("kernel32.dll", "GetModuleFileNameW"), 0, block, 32768, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let code = __last_error();
     let path = __from_wide(block, units);
     __free(block);
     if units == 0 {
-        return err("cannot find the program that runs");
+        return err(__io_error("cannot find the program that runs", code));
     }
     ok(path)
 }
@@ -237,10 +239,11 @@ fn __child_stream(stream: i64, kind: i64) -> (i64, i64) {
 
 // Starts a program. Gives its handle and number, and the ends of the pipes that stay
 // here, -1 where there is none.
-fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i64, i64, i64, i64), string> {
+fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i64, i64, i64, i64), IoError> {
     let problem = __start_problem(c);
     if problem != "" {
-        return err(format("cannot run `{}`: {}", c.program, problem));
+        let text = if (c.program + c.dir + c.args.join("") + c.names.join("") + c.values.join("")).contains("\0") { __HAS_NUL } else { problem.clone() };
+        return err(IoError::Message(ErrorKind::InvalidInput, text, format("cannot run `{}`: {}", c.program, problem)));
     }
     let mut line = "";
     // The name of the program knows no escapes.
@@ -292,8 +295,16 @@ fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i6
             }
         }
         // The system says of a long line of arguments that a path is too long.
-        let why = if code == 206 { "the arguments are too long" } else { __error_text(code) };
-        return err(format("cannot run `{}`: {}", c.program, why));
+        let doing = format("cannot run `{}`", c.program);
+        if code == 206 {
+            return err(__io_error(doing + ": the arguments are too long", code));
+        }
+        // A program is looked for before it is started, unless its name says where it is.
+        if code == 2 && !c.program.contains("/") && !c.program.contains("\\") {
+            let told = format("{}: {}", doing, __error_text(code));
+            return err(IoError::Message(ErrorKind::NotFound, "program not found", told));
+        }
+        return err(__io_error(doing, code));
     }
     __close(thread);
     ok((process, pid, mine_in, mine_out, mine_err))
@@ -316,12 +327,12 @@ fn __wait(process: i64) -> (i64, i64) {
     (signed, 0)
 }
 
-fn __kill(process: i64) -> result<unit, string> {
+fn __kill(process: i64) -> result<unit, IoError> {
     let done = __is_true(__call(__foreign("kernel32.dll", "TerminateProcess"), process, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     // One that has just ended refuses, which is as well.
     if !done && !__has_ended(process) {
-        return err(format("cannot end the child: {}", __error_text(code)));
+        return err(__io_error("cannot end the child", code));
     }
     ok()
 }
@@ -513,7 +524,7 @@ fn __system_path(path: &string) -> i64 {
     block
 }
 
-fn __metadata_of(file: i64) -> result<Metadata, string> {
+fn __metadata_of(file: i64) -> result<Metadata, IoError> {
     // A BY_HANDLE_FILE_INFORMATION of 52 bytes.
     let data = __alloc(64);
     let done = __is_true(__call(__foreign("kernel32.dll", "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0));
@@ -523,12 +534,12 @@ fn __metadata_of(file: i64) -> result<Metadata, string> {
     let written = __peek32(data + 20) | __peek32(data + 24) << 32;
     __free(data);
     if !done {
-        return err(format("cannot look at the file: {}", __error_text(code)));
+        return err(__io_error("cannot look at the file", code));
     }
     ok(__file_time(kind, size, written))
 }
 
-fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
+fn __stat(path: &string, follow: bool) -> result<Metadata, IoError> {
     let block = __system_path(path);
     // A WIN32_FILE_ATTRIBUTE_DATA of 36 bytes.
     let data = __alloc(40);
@@ -564,7 +575,7 @@ fn __remove_dir(path: &string) -> i64 {
 }
 
 // A link to a folder is removed as a folder is, one to a file as a file.
-fn __remove_link(path: &string) -> result<unit, string> {
+fn __remove_link(path: &string) -> result<unit, IoError> {
     if __remove_dir(path) == 0 {
         return ok();
     }
@@ -638,4 +649,13 @@ fn __temp_folder() -> string uses io {
     let path = __from_wide(block, units);
     __free(block);
     path
+}
+
+// What copying something else than a file gives, and copying a file onto itself.
+fn __not_copied(from: &string) -> IoError {
+    __file_error("copy", from, __IS_FOLDER)
+}
+
+fn __onto_itself(from: &string) -> IoError {
+    __io_error("cannot copy `{from}` onto itself", 32)
 }

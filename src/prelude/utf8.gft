@@ -111,53 +111,18 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
     }
     out
 }
-fn write_string(to: &mut string, text: &string) -> result<unit, string> {
+fn write_string(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     ok()
 }
 
-fn write_formatted(to: &mut string, text: &string) -> result<unit, string> {
+fn write_formatted(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     ok()
 }
 
-fn write_formatted_line(to: &mut string, text: &string) -> result<unit, string> {
+fn write_formatted_line(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     to.push('\n');
     ok()
-}
-
-fn kind(error: &string) -> ErrorKind {
-    let says = |end: &string| error.ends_with(end);
-    if says("would block") {
-        ErrorKind::WouldBlock
-    } else if says("timed out") {
-        ErrorKind::TimedOut
-    } else if says("connection refused") {
-        ErrorKind::ConnectionRefused
-    } else if says("connection reset") {
-        ErrorKind::ConnectionReset
-    } else if says("connection aborted") {
-        ErrorKind::ConnectionAborted
-    } else if says("not connected") {
-        ErrorKind::NotConnected
-    } else if says("address in use") {
-        ErrorKind::AddrInUse
-    } else if says("address not available") {
-        ErrorKind::AddrNotAvailable
-    } else if says("broken pipe") {
-        ErrorKind::BrokenPipe
-    } else if says("permission denied") {
-        ErrorKind::PermissionDenied
-    } else if says("no such file or folder") {
-        ErrorKind::NotFound
-    } else if says("it exists already") {
-        ErrorKind::AlreadyExists
-    } else if says("failed to fill whole buffer") {
-        ErrorKind::UnexpectedEof
-    } else if says("valid UTF-8") {
-        ErrorKind::InvalidData
-    } else {
-        ErrorKind::Other
-    }
 }

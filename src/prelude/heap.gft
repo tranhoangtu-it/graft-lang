@@ -66,7 +66,7 @@
 //   512     scratch for larger answers of the system
 //   1024    scratch for a text on its way to the console (Windows), up to 4096
 //   5688    whether the sockets of Windows are ready
-//   5696    how the value written next is to look, up to 5720, see `asked.gft`
+//   5696    how the value written next is to look, see `asked.gft`; 5720 the last error, `io_error.gft`
 //   6016    the pipes into children, up to 6272, where their serial numbers come from. These
 //           count for all threads, and so do the next two
 //   6280    the variables of the environment after a change (Linux)

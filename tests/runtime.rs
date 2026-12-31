@@ -97,8 +97,12 @@ fn an_input_that_cannot_be_read_is_no_empty_input() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-const PATHS: &str = "fn told<T>(r: result<T, string>) -> string {
-    return match r { ok(_) => \"fine\", err(why) => why };
+const PATHS: &str = "fn as_text<T>(r: result<T, io::Error>) -> result<T, string> {
+    ok(r?)
+}
+
+fn told<T>(r: result<T, io::Error>) -> string {
+    return match as_text(r) { ok(_) => \"fine\", err(why) => why };
 }
 
 fn main() uses io {
@@ -340,4 +344,75 @@ fn large_blocks_go_back_to_the_system() {
         ("2535000000\n", "")
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The texts and the kinds of the errors of the system, as the library of Rust has them on the
+/// system this runs on. A kind that this Rust does not know yet is left out.
+#[test]
+fn errors_of_the_system_have_the_texts_of_rust() {
+    let numbers = match cfg!(windows) {
+        true => "[0, 1, 2, 3, 4, 5, 8, 17, 32, 39, 53, 80, 87, 109, 112, 121, 123, 145, 183, 206, 267, 995, 10013, 10035, 10048, 10049, 10051, 10053, 10054, 10057, 10060, 10061, 11001, 99999]",
+        false => "[0, 1, 2, 3, 4, 5, 11, 12, 13, 17, 18, 20, 21, 22, 24, 28, 32, 36, 39, 40, 41, 98, 99, 104, 110, 111, 113, 116, 133, 134, 99999]",
+    };
+    let src = format!(
+        "fn main() {{ for n in {numbers} {{ let e = io::Error::from_raw_os_error(n); print(\"{{n}} {{e}} {{e.kind():?}}\"); }} }}"
+    );
+    let (dir, exe) = built("system-errors", &src);
+    let done = Command::new(&exe).output().expect("runs");
+    let said = text(&done.stdout);
+    let mut count = 0;
+    for line in said.lines() {
+        let number = line.split(' ').next().unwrap_or_default();
+        let e = std::io::Error::from_raw_os_error(number.parse().expect("a number"));
+        let kind = format!("{:?}", e.kind());
+        match kind.as_str() {
+            "Uncategorized" => assert!(line.starts_with(&format!("{number} {e} ")), "{line}"),
+            kind => assert_eq!(line, format!("{number} {e} {kind}")),
+        }
+        count += 1;
+    }
+    assert_eq!(count, numbers.split(',').count());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What `main` and `unwrap` say of an error is what `{:?}` writes, as in Rust.
+#[test]
+fn an_error_that_ends_the_program_is_written_with_debug() {
+    let main = "fn main() -> Result<(), Box<dyn std::error::Error>> { let n: i32 = \"x\".parse()?; println!(\"{n}\"); Ok(()) }";
+    for ran in run_everywhere("main-error", main, "") {
+        let want = "Error: ParseIntError { kind: InvalidDigit }\n";
+        assert_eq!((ran.err.as_str(), ran.code), (want, 1));
+    }
+    for (what, message) in [
+        (
+            "\"x\".parse::<i32>().unwrap()",
+            "called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }",
+        ),
+        (
+            "\"x\".parse::<i32>().expect(\"a number\")",
+            "a number: ParseIntError { kind: InvalidDigit }",
+        ),
+        (
+            "\"x\".chars().nth(5).map(|c| c as i32).unwrap()",
+            "called `Option::unwrap()` on a `None` value",
+        ),
+        (
+            "Ok::<i32, i32>(3).unwrap_err()",
+            "called `Result::unwrap_err()` on an `Ok` value: 3",
+        ),
+        (
+            "Err::<i32, _>(io::Error::other(\"much\")).unwrap()",
+            "called `Result::unwrap()` on an `Err` value: Custom { kind: Other, error: \"much\" }",
+        ),
+    ] {
+        let src = format!("use std::io;\nfn main() {{ let _x: i32 = {what}; }}");
+        for ran in run_everywhere("unwrap-error", &src, "") {
+            let first = ran.err.lines().next().unwrap_or_default();
+            assert_eq!(
+                (first, ran.code),
+                (&*format!("error: {message}"), 101),
+                "{what}"
+            );
+        }
+    }
 }

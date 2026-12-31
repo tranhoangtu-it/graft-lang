@@ -2,3 +2,29 @@
 fn source(e: &error) -> option<error> {
     clone(e.source)
 }
+
+// Whether it was made of a value of this type: `e.is::<io::Error>()`.
+fn is<T>(e: &error) -> bool {
+    let wanted: option<T> = none;
+    __peek(__at(&e.kept) + 8) == __table_of(&wanted)
+}
+
+// The value it was made of, if that is one of this type: `e.downcast_ref::<io::Error>()`.
+fn downcast_ref<T>(e: &error) -> option<T> {
+    let wanted: option<T> = none;
+    let at = __at(&e.kept);
+    if __peek(at + 8) != __table_of(&wanted) {
+        return none;
+    }
+    let value: T = __take_value(__peek(at));
+    let out = clone(&value);
+    __forget(value);
+    some(out)
+}
+
+fn downcast<T>(e: error) -> result<T, error> {
+    match downcast_ref(&e) {
+        some(value) => ok(value),
+        none => err(e),
+    }
+}

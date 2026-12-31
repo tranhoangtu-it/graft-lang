@@ -206,7 +206,7 @@ fn __ready(socket: i64, writing: bool, deadline: i64) -> result<unit, string> us
     } else if ready == 0 {
         err("timed out")
     } else {
-        err(__net_text(ready))
+        err(__error_text(-ready))
     }
 }
 
@@ -272,7 +272,7 @@ fn __receive(socket: i64, room: i64, head_only: bool, deadline: i64) -> result<H
             if __net_would_block(n) {
                 continue;
             }
-            return err(__net_text(n));
+            return err(__error_text(-n));
         }
         if n > 0 {
             __add_to(&mut data, room, n);
@@ -381,6 +381,6 @@ fn __http(url: &__Url, method: &string, headers: &[(string, string)], body: &str
             __net_nonblocking(socket, true);
             __http_exchange(socket, &request, method == "HEAD", deadline)
         }
-        err(code) => err("cannot connect to `{url.host}:{url.port}`: {__net_text(code)}"),
+        err(code) => err("cannot connect to `{url.host}:{url.port}`: {__error_text(-code)}"),
     }
 }

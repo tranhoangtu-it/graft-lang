@@ -158,7 +158,8 @@ impl<'n> Walk<'_, '_, 'n> {
         let mut pending = vec![ty];
         while let Some(t) = pending.pop() {
             match t {
-                Ty::Named("arc" | "weak" | "sender", _) => {}
+                // An `error` does not change.
+                Ty::Named("arc" | "weak" | "sender", _) | crate::traits::KEPT => {}
                 t if t.is_fixed() => return true,
                 Ty::Named(name, args) => {
                     pending.extend_from_slice(args);

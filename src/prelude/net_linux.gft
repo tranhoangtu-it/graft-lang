@@ -176,33 +176,12 @@ fn __net_would_block(code: i64) -> bool {
     code == -11
 }
 
-fn __net_text(code: i64) -> string {
-    match -code {
-        1 | 13 => "permission denied",
-        11 => "would block",
-        24 => "too many open sockets",
-        22 => "the socket does not allow this",
-        32 => "broken pipe",
-        90 => "the message is too long",
-        98 => "address in use",
-        99 => "address not available",
-        100 | 101 => "network unreachable",
-        103 => "connection aborted",
-        104 => "connection reset",
-        107 => "not connected",
-        110 => "timed out",
-        111 => "connection refused",
-        113 => "host unreachable",
-        _ => format("system error {}", -code),
-    }
-}
-
 // ---- names --------------------------------------------------------------------
 
 // The addresses a name stands for, each as the system takes it. There is no C library to
 // ask: a number is read as it is, then `/etc/hosts` and the name servers of
 // `/etc/resolv.conf` are asked.
-fn __resolve(host: &string, port: i64) -> result<vec<string>, string> uses io {
+fn __resolve(host: &string, port: i64) -> result<vec<string>, IoError> uses io {
     let mut out: vec<string> = [];
     if let some(ip) = __ip4(host) {
         out.push(__address4(&ip, port));
@@ -219,7 +198,7 @@ fn __resolve(host: &string, port: i64) -> result<vec<string>, string> uses io {
         }
     }
     if len(out) == 0 {
-        return err("unknown host `{host}`");
+        return err(IoError::new(ErrorKind::Uncategorized, "failed to lookup address information: Name or service not known"));
     }
     ok(out)
 }

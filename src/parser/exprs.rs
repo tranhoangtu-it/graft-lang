@@ -749,7 +749,9 @@ impl Parser {
         if is_said && !matches!(n.kids[1].kind, Kind::Int | Kind::Ref | Kind::Str) {
             n.val = crate::ast::TAKE_SOME.to_string();
         }
-        if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
+        // Nothing else says what type an `error` is asked for.
+        let asks_for_one = matches!(name, "is" | "downcast" | "downcast_ref");
+        if !types.is_empty() && (asks_for_one || self.beside.typed.iter().any(|f| f == name)) {
             if let Some(".") = n.val.strip_suffix(name) {
                 let all: Vec<String> = types.iter().map(|t| t.name()).collect();
                 n.val = format!(".{name}::<{}>", all.join(", "));

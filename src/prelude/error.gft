@@ -1,12 +1,17 @@
 // What can go wrong, under the names Rust has for it. `{}` and `{:?}` write what they
 // write there.
 
-// Any error: what it says, how `{:?}` writes it, and the one that caused it.
+// Any error: what it says, how `{:?}` writes it, the one that caused it, and what it was made of,
+// which `downcast_ref` asks for.
 struct error {
     text: string,
     shown: string,
     source: option<error>,
+    kept: dyn __Any,
 }
+
+// A value of any type, which knows nothing but which one that is.
+trait __Any {}
 
 enum IntErrorKind {
     Empty,
@@ -97,7 +102,7 @@ fn FromUtf8Error::bytes(e: &FromUtf8Error) -> vec<u8> {
 
 // An error as one of any kind.
 fn any_error<E>(e: &E) -> error {
-    error { text: to_string(e), shown: format("{e:?}"), source: __source(e) }
+    error { text: to_string(e), shown: format("{e:?}"), source: __source(e), kept: __kept(e) }
 }
 
 fn __overflow(kind: &IntErrorKind) -> string {
@@ -174,4 +179,45 @@ fn __int_error(s: &string, base: i64, limit: u64, signed: bool) -> ParseIntError
 
 fn __too_large_or_small(n: i64) -> TryFromIntError {
     TryFromIntError(if n < 0 { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow })
+}
+
+// What a function that writes a text gives if it cannot: `fmt::Error`, which holds nothing.
+enum FmtError {
+    FmtError,
+}
+
+fn FmtError::to_string(e: &FmtError) -> string {
+    "an error occurred when formatting an argument"
+}
+
+fn FmtError::debug_text(e: &FmtError) -> string {
+    let _ = asked_format();
+    "Error"
+}
+
+// Why there is no text for a variable of the environment.
+enum VarError {
+    NotPresent,
+    NotUnicode(string),
+}
+
+fn VarError::to_string(e: &VarError) -> string {
+    match e {
+        VarError::NotPresent => "environment variable not found",
+        VarError::NotUnicode(text) => format("environment variable was not valid unicode: {:?}", text),
+    }
+}
+
+// How much later the time is that should have been the earlier one.
+enum SystemTimeError {
+    SystemTimeError(Duration),
+}
+
+fn SystemTimeError::duration(e: &SystemTimeError) -> Duration {
+    let SystemTimeError(time) = e;
+    clone(time)
+}
+
+fn SystemTimeError::to_string(e: &SystemTimeError) -> string {
+    "second time provided was later than self"
 }

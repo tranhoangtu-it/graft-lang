@@ -20,6 +20,9 @@ fn Stdio::null() -> Stdio {
     Stdio { kind: 2 }
 }
 
+// What Rust says of a zero byte in the name of a program, an argument or a variable.
+const __HAS_NUL: string = "nul byte found in provided data";
+
 // A program to start. `-1` for a stream says that nothing was said about it.
 struct Command {
     program: string,
@@ -247,17 +250,17 @@ fn __pipe_clone(pipe: &ChildStdin) -> ChildStdin {
 // Closes the pipe, which tells the child that nothing more comes.
 fn ChildStdin::drop(pipe: ChildStdin) {}
 
-fn __pipe_write(pipe: &ChildStdin, from: i64, count: i64) -> result<unit, string> {
+fn __pipe_write(pipe: &ChildStdin, from: i64, count: i64) -> result<unit, IoError> {
     let file = __pipe_file(pipe.slot, pipe.serial);
     if file < 0 {
-        return err("cannot write to the child: the pipe is closed");
+        return err(__io_error("cannot write to the child", __BROKEN_PIPE));
     }
     let mut at = from;
     let mut left = count;
     while left > 0 {
         let n = __write_some(file, at, left);
         if n <= 0 {
-            return err("cannot write to the child: nobody reads the pipe any more");
+            return err(__write_failed("cannot write to the child", n));
         }
         at += n;
         left -= n;
@@ -265,7 +268,7 @@ fn __pipe_write(pipe: &ChildStdin, from: i64, count: i64) -> result<unit, string
     ok()
 }
 
-fn ChildStdin::write_all(pipe: &mut ChildStdin, bytes: &[u8]) -> result<unit, string> uses io {
+fn ChildStdin::write_all(pipe: &mut ChildStdin, bytes: &[u8]) -> result<unit, IoError> uses io {
     let mut text = "";
     for b in bytes {
         text.push(to_i64(b));
@@ -275,7 +278,7 @@ fn ChildStdin::write_all(pipe: &mut ChildStdin, bytes: &[u8]) -> result<unit, st
 
 fn ChildStdin::write_text(pipe: &mut ChildStdin, text: &string) uses io {
     if let err(why) = __pipe_write(pipe, __word(text) + 8, len(text)) {
-        panic("{}", why);
+        panic("{}", IoError::told(why));
     }
 }
 
@@ -338,39 +341,39 @@ fn __take_all(file: &mut i64, kept: &mut string, at: &mut i64) -> string {
     all
 }
 
-fn ChildStdout::read_line(pipe: &mut ChildStdout, text: &mut string) -> result<i64, string> uses io {
+fn ChildStdout::read_line(pipe: &mut ChildStdout, text: &mut string) -> result<i64, IoError> uses io {
     ok(__take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, text))
 }
 
-fn ChildStdout::read_to_string(pipe: &mut ChildStdout, text: &mut string) -> result<i64, string> uses io {
+fn ChildStdout::read_to_string(pipe: &mut ChildStdout, text: &mut string) -> result<i64, IoError> uses io {
     let all = __take_all(&mut pipe.file, &mut pipe.kept, &mut pipe.at);
     text += all;
     ok(len(all))
 }
 
-fn ChildStdout::lines(pipe: ChildStdout) -> vec<result<string, string>> uses io {
+fn ChildStdout::lines(pipe: ChildStdout) -> vec<result<string, IoError>> uses io {
     let mut from = pipe;
     let all = __take_all(&mut from.file, &mut from.kept, &mut from.at);
     all.lines().map(|l| ok(clone(l)))
 }
 
-fn ChildStderr::read_line(pipe: &mut ChildStderr, text: &mut string) -> result<i64, string> uses io {
+fn ChildStderr::read_line(pipe: &mut ChildStderr, text: &mut string) -> result<i64, IoError> uses io {
     ok(__take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, text))
 }
 
-fn ChildStderr::read_to_string(pipe: &mut ChildStderr, text: &mut string) -> result<i64, string> uses io {
+fn ChildStderr::read_to_string(pipe: &mut ChildStderr, text: &mut string) -> result<i64, IoError> uses io {
     let all = __take_all(&mut pipe.file, &mut pipe.kept, &mut pipe.at);
     text += all;
     ok(len(all))
 }
 
-fn ChildStderr::lines(pipe: ChildStderr) -> vec<result<string, string>> uses io {
+fn ChildStderr::lines(pipe: ChildStderr) -> vec<result<string, IoError>> uses io {
     let mut from = pipe;
     let all = __take_all(&mut from.file, &mut from.kept, &mut from.at);
     all.lines().map(|l| ok(clone(l)))
 }
 
-fn ChildStdout::next_line(pipe: &mut ChildStdout) -> option<result<string, string>> uses io {
+fn ChildStdout::next_line(pipe: &mut ChildStdout) -> option<result<string, IoError>> uses io {
     let mut line = "";
     if __take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, &mut line) == 0 {
         return none;
@@ -379,7 +382,7 @@ fn ChildStdout::next_line(pipe: &mut ChildStdout) -> option<result<string, strin
     some(ok(line))
 }
 
-fn ChildStderr::next_line(pipe: &mut ChildStderr) -> option<result<string, string>> uses io {
+fn ChildStderr::next_line(pipe: &mut ChildStderr) -> option<result<string, IoError>> uses io {
     let mut line = "";
     if __take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, &mut line) == 0 {
         return none;
@@ -388,7 +391,7 @@ fn ChildStderr::next_line(pipe: &mut ChildStderr) -> option<result<string, strin
     some(ok(line))
 }
 
-fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Child, string> {
+fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Child, IoError> {
     // What was printed so far comes before what the child prints.
     __flush(1);
     let pick = |said: i64, otherwise: i64| if said < 0 { otherwise } else { said };
@@ -414,18 +417,18 @@ fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Ch
 }
 
 // Starts the program and goes on while it runs.
-fn Command::spawn(c: &mut Command) -> result<Child, string> uses io {
+fn Command::spawn(c: &mut Command) -> result<Child, IoError> uses io {
     __start_child(c, 0, 0, 0)
 }
 
 // Runs the program to its end, with the streams of this one.
-fn Command::status(c: &mut Command) -> result<ExitStatus, string> uses io {
+fn Command::status(c: &mut Command) -> result<ExitStatus, IoError> uses io {
     let mut child = __start_child(c, 0, 0, 0)?;
     Child::wait(&mut child)
 }
 
 // Runs the program to its end and keeps what it writes.
-fn Command::output(c: &mut Command) -> result<Output, string> uses io {
+fn Command::output(c: &mut Command) -> result<Output, IoError> uses io {
     let child = __start_child(c, 2, 1, 1)?;
     Child::wait_with_output(child)
 }
@@ -444,7 +447,7 @@ fn __close_input(child: &mut Child) {
 }
 
 // Closes the pipe into the child and waits until it has ended.
-fn Child::wait(child: &mut Child) -> result<ExitStatus, string> uses io {
+fn Child::wait(child: &mut Child) -> result<ExitStatus, IoError> uses io {
     if let some(status) = child.ended {
         return ok(clone(status));
     }
@@ -456,7 +459,7 @@ fn Child::wait(child: &mut Child) -> result<ExitStatus, string> uses io {
 }
 
 // The status if the child has ended, and `none` while it runs.
-fn Child::try_wait(child: &mut Child) -> result<option<ExitStatus>, string> uses io {
+fn Child::try_wait(child: &mut Child) -> result<option<ExitStatus>, IoError> uses io {
     if let some(status) = child.ended {
         return ok(some(clone(status)));
     }
@@ -469,14 +472,14 @@ fn Child::try_wait(child: &mut Child) -> result<option<ExitStatus>, string> uses
     ok(some(status))
 }
 
-fn Child::kill(child: &mut Child) -> result<unit, string> uses io {
+fn Child::kill(child: &mut Child) -> result<unit, IoError> uses io {
     if child.ended.is_some() {
         return ok();
     }
     __kill(child.process)
 }
 
-fn Child::wait_with_output(child: Child) -> result<Output, string> uses io {
+fn Child::wait_with_output(child: Child) -> result<Output, IoError> uses io {
     let mut it = child;
     __close_input(&mut it);
     let mut out = -1;
@@ -511,8 +514,8 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
 
 // ---- the environment of this program ------------------------------------------
 
-fn env_var(name: &string) -> result<string, string> uses io {
-    env(name).ok_or("environment variable not found")
+fn env_var(name: &string) -> result<string, VarError> uses io {
+    env(name).ok_or(VarError::NotPresent)
 }
 
 fn set_env<V>(name: &string, value: &V) uses io {

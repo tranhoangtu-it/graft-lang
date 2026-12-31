@@ -76,6 +76,12 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0213", e, msg, None);
             return;
         }
+        // `Err(why)?;` holds nothing, as nothing says what it would be.
+        if let (Kind::Try, open @ Ty::Infer(_)) = (e.kind, cx.resolve(looked.ty)) {
+            if e.kids[0].kind == Kind::Call && e.kids[0].val == "err" {
+                cx.unify(open, Ty::Unit);
+            }
+        }
         if self.does_nothing(e, &looked, cx) {
             let what = match e.kind {
                 Kind::Call => "this call does nothing but give a value, which nobody uses; put it somewhere, or drop it with `let _ = ..;`",

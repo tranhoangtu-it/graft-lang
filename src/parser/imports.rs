@@ -179,6 +179,40 @@ fn in_template(text: &str, known: &HashMap<String, String>) -> Option<String> {
     Some(out)
 }
 
+/// Names that several modules of Rust's library give to different things, so that the import says
+/// which one is meant: `use std::io::{Error, Result};`.
+const OF_SEVERAL: [&str; 4] = [
+    "std::io::Error",
+    "std::io::Result",
+    "std::fmt::Error",
+    "std::fmt::Result",
+];
+
+/// Whether the word at `at` is a name that is declared there: `type Error = ..;` in an `impl`, or
+/// a variant of an `enum`, whose body begins at `body`.
+fn is_declared(toks: &[Token], at: usize, body: Option<usize>) -> bool {
+    let before = at.checked_sub(1).map(|i| &toks[i].t);
+    if matches!(before, Some(T::Ident(w)) if w == "type") {
+        return true;
+    }
+    let Some(body) = body else {
+        return false;
+    };
+    let mut depth = 0;
+    for t in &toks[body..at] {
+        match t.t {
+            T::LBrace | T::LParen | T::LBracket | T::Lt => depth += 1,
+            T::RBrace | T::RParen | T::RBracket | T::Gt => depth -= 1,
+            _ => {}
+        }
+        // The body is over.
+        if depth == 0 {
+            return false;
+        }
+    }
+    depth == 1 && matches!(before, Some(T::LBrace | T::Comma | T::RBracket))
+}
+
 /// `use std::collections::VecDeque as Queue;`: writes what such a name stands for wherever the
 /// file has it.
 fn without_other_names(toks: &mut [Token]) {
@@ -194,13 +228,19 @@ fn without_other_names(toks: &mut [Token]) {
         let rest = &toks[at + 1..];
         let ends = |t: &&Token| !matches!(t.t, T::Semi | T::Eof);
         let import = &rest[..rest.iter().take_while(ends).count()];
-        if !import.iter().any(|t| word(Some(t)) == Some("as")) {
+        let is_one = |t: &Token| {
+            let last = word(Some(t)).map(|w| w.rsplit("::").next().unwrap_or(w));
+            matches!(last, Some("as" | "Error" | "Result"))
+        };
+        if !import.iter().any(is_one) {
             continue;
         }
         imports.push(at..at + 1 + import.len());
         for (short, full) in names(import).unwrap_or_default() {
             let last = full.rsplit("::").next().unwrap_or(&full);
-            if short != last && short != "_" {
+            if OF_SEVERAL.contains(&&*full) {
+                known.insert(short, full["std::".len()..].to_string());
+            } else if short != last && short != "_" {
                 let collection = full.strip_prefix("std::collections::");
                 let full = collection.unwrap_or(&full).to_string();
                 known.insert(short, full);
@@ -210,10 +250,18 @@ fn without_other_names(toks: &mut [Token]) {
     if known.is_empty() {
         return;
     }
+    let mut body = None;
     for i in 0..toks.len() {
+        if toks[i].t == T::Enum {
+            body = toks[i..].iter().position(|t| t.t == T::LBrace);
+            body = body.map(|from| i + from);
+        }
         let T::Ident(path) = &toks[i].t else {
             continue;
         };
+        if is_declared(toks, i, body.filter(|from| *from < i)) {
+            continue;
+        }
         let after_dot = i > 0 && toks[i - 1].t == T::Dot;
         if after_dot || imports.iter().any(|r| r.contains(&i)) {
             continue;

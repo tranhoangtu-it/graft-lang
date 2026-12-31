@@ -404,6 +404,73 @@ fn __list_dir(path: &string, names: &mut vec<string>) -> i64 {
 // No number of the system.
 const __IS_FOLDER: i64 = 100021;
 
+// What the system says of an empty path, and of a pipe that nobody reads.
+const __NO_PATH: i64 = 3;
+const __BROKEN_PIPE: i64 = 232;
+
+const __HAS_ZERO_BYTE: string = "strings passed to WinAPI cannot contain NULs";
+const __APPEND_AND_TRUNCATE: string = "append and truncate cannot both be enabled";
+
+// The number that the system gave: of a folder it says that it may not be read.
+fn __number_of_system(code: i64) -> i64 {
+    if code == __IS_FOLDER { 5 } else { code }
+}
+
+// What the system says of one of its errors, in the language it is set to.
+fn __system_text(code: i64) -> string {
+    let room = __alloc(4096);
+    // FORMAT_MESSAGE_FROM_SYSTEM and FORMAT_MESSAGE_IGNORE_INSERTS
+    let units = __call(__foreign("kernel32.dll", "FormatMessageW"), 0x1200, 0, code & 0xFFFFFFFF, 0, room, 2048, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let why = __last_error();
+    let text = __from_wide(room, units);
+    __free(room);
+    if units == 0 {
+        return format("OS Error {} (FormatMessageW() returned error {})", code, why);
+    }
+    text.trim_end()
+}
+
+// The kind of an error of the system, as Rust has it.
+fn __error_kind(code: i64) -> ErrorKind {
+    match code {
+        10035 => ErrorKind::WouldBlock,
+        10048 => ErrorKind::AddrInUse,
+        10049 => ErrorKind::AddrNotAvailable,
+        10050 => ErrorKind::NetworkDown,
+        10053 => ErrorKind::ConnectionAborted,
+        10054 => ErrorKind::ConnectionReset,
+        10057 => ErrorKind::NotConnected,
+        10061 => ErrorKind::ConnectionRefused,
+        109 | 232 | 10058 => ErrorKind::BrokenPipe,
+        1117 => ErrorKind::InputOutputError,
+        1131 => ErrorKind::Deadlock,
+        1142 => ErrorKind::TooManyLinks,
+        120 => ErrorKind::Unsupported,
+        121 | 258 | 594 | 995 | 1053 | 1121 | 1460 | 5910 | 7012 | 7040 | 8014 | 8226 | 9705 | 10060 | 13805 | 15402 | 15403 => ErrorKind::TimedOut,
+        123 | 161 | 206 => ErrorKind::InvalidFilename,
+        1231 | 10051 => ErrorKind::NetworkUnreachable,
+        1232 | 10065 => ErrorKind::HostUnreachable,
+        1295 | 10069 => ErrorKind::QuotaExceeded,
+        132 => ErrorKind::NotSeekable,
+        145 => ErrorKind::DirectoryNotEmpty,
+        17 => ErrorKind::CrossesDevices,
+        170 => ErrorKind::ResourceBusy,
+        19 => ErrorKind::ReadOnlyFilesystem,
+        1921 => ErrorKind::FilesystemLoop,
+        2 | 3 | 15 | 53 | 67 => ErrorKind::NotFound,
+        223 => ErrorKind::FileTooLarge,
+        267 => ErrorKind::NotADirectory,
+        336 => ErrorKind::IsADirectory,
+        39 | 112 => ErrorKind::StorageFull,
+        4 | 10024 => ErrorKind::TooManyOpenFiles,
+        5 | 10013 => ErrorKind::PermissionDenied,
+        8 | 14 => ErrorKind::OutOfMemory,
+        80 | 183 => ErrorKind::AlreadyExists,
+        87 | 131 | 10022 => ErrorKind::InvalidInput,
+        _ => ErrorKind::Uncategorized,
+    }
+}
+
 fn __error_text(code: i64) -> string {
     match code {
         __IS_FOLDER => "it is a folder",
@@ -414,6 +481,21 @@ fn __error_text(code: i64) -> string {
         80 | 183 => "it exists already",
         112 => "the disk is full",
         267 => "it is not a folder",
+        10013 => "permission denied",
+        10022 => "the socket does not allow this",
+        10024 => "too many open sockets",
+        10035 => "would block",
+        10040 => "the message is too long",
+        10048 => "address in use",
+        10049 => "address not available",
+        10050 | 10051 => "network unreachable",
+        10053 => "connection aborted",
+        10054 => "connection reset",
+        10057 => "not connected",
+        10058 => "broken pipe",
+        10060 => "timed out",
+        10061 => "connection refused",
+        10065 => "host unreachable",
         _ => format("system error {}", code),
     }
 }

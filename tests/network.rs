@@ -755,7 +755,7 @@ fn main() {
     for host in ["known.test", "known", "from.hosts", "unknown.test"] {
         match TcpStream::connect((clone(host), port)) {
             ok(stream) => print("{host}: {stream.peer_addr().unwrap().ip()}"),
-            err(why) => print(why.ends_with("unknown host `{host}`")),
+            err(why) => print(why.to_string().contains("Name or service not known")),
         }
     }
 }

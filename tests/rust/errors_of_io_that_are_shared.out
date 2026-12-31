@@ -1,0 +1,4 @@
+Err(Io(Custom { kind: Other, error: "zero" }))
+zero Other
+Err(Text("neg"))
+Ok(2)

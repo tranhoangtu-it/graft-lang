@@ -870,17 +870,17 @@ after `dyn`. A type of your own is one of them by its function `write` with `flu
 ```rust
 struct Shout<W> { inner: W, count: i64 }
 
-fn Shout::write<W: io::Write>(self: &mut Shout<W>, data: &[u8]) -> result<u64, string> uses io {
+fn Shout::write<W: io::Write>(self: &mut Shout<W>, data: &[u8]) -> result<u64, io::Error> uses io {
     self.count += data.len();
     self.inner.write_all(data.map(|b| b.to_ascii_uppercase()))?;
     ok(data.len())
 }
 
-fn Shout::flush<W: io::Write>(self: &mut Shout<W>) -> result<unit, string> uses io {
+fn Shout::flush<W: io::Write>(self: &mut Shout<W>) -> result<unit, io::Error> uses io {
     self.inner.flush_all()
 }
 
-fn number_lines<R: io::BufRead>(from: &mut R, to: &mut dyn io::Write) -> result<i64, string> uses io {
+fn number_lines<R: io::BufRead>(from: &mut R, to: &mut dyn io::Write) -> result<i64, io::Error> uses io {
     let mut count = 0;
     while let some(line) = from.next_line() {
         let line = line?;

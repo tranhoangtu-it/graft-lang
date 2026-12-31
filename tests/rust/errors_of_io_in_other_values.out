@@ -1,0 +1,23 @@
+Report { failures: [Custom { kind: NotFound, error: "n0" }, Custom { kind: Interrupted, error: "n1" }], last: Some(Custom { kind: WriteZero, error: "n2" }) }
+Report {
+    failures: [
+        Custom {
+            kind: NotFound,
+            error: "n0",
+        },
+        Custom {
+            kind: Interrupted,
+            error: "n1",
+        },
+    ],
+    last: Some(
+        Custom {
+            kind: WriteZero,
+            error: "n2",
+        },
+    ),
+}
+n0 entity not found
+n1 operation interrupted
+1
+[NotFound, Interrupted]

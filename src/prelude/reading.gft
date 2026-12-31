@@ -1,5 +1,5 @@
 // What can be done with anything that has the trait `Read` or `BufRead`.
-fn read<R: io::Read>(from: &mut R, into: &mut [u8]) -> result<u64, string> uses io {
+fn read<R: io::Read>(from: &mut R, into: &mut [u8]) -> result<u64, IoError> uses io {
     let mut text = "";
     let got = from.__read(len(into), &mut text)?;
     for i in 0..len(text) {
@@ -8,11 +8,11 @@ fn read<R: io::Read>(from: &mut R, into: &mut [u8]) -> result<u64, string> uses 
     ok(got)
 }
 
-fn read_exact<R: io::Read>(from: &mut R, into: &mut [u8]) -> result<unit, string> uses io {
+fn read_exact<R: io::Read>(from: &mut R, into: &mut [u8]) -> result<unit, IoError> uses io {
     let mut text = "";
     while len(text) < len(into) {
         if from.__read(len(into) - len(text), &mut text)? == 0 {
-            return err("failed to fill whole buffer");
+            return err(__not_enough());
         }
     }
     for i in 0..len(text) {
@@ -21,44 +21,59 @@ fn read_exact<R: io::Read>(from: &mut R, into: &mut [u8]) -> result<unit, string
     ok()
 }
 
-fn __rest_of_it<R: io::Read>(from: &mut R) -> result<string, string> uses io {
+// All that is left, and why it ends there if that is not the end.
+fn __rest_of_it<R: io::Read>(from: &mut R) -> (string, option<IoError>) uses io {
     let mut text = "";
-    while from.__read(65536, &mut text)? > 0 {}
-    ok(text)
-}
-
-fn read_to_string<R: io::Read>(from: &mut R, text: &mut string) -> result<u64, string> uses io {
-    let rest = __rest_of_it(from)?;
-    if !__is_text(&rest) {
-        return err("stream did not contain valid UTF-8");
+    loop {
+        match from.__read(65536, &mut text) {
+            ok(0) => return (text, none),
+            ok(_) => {}
+            // It is tried again, as in Rust.
+            err(why) => if IoError::kind(why) != ErrorKind::Interrupted {
+                return (text, some(why));
+            },
+        }
     }
-    text += rest;
-    ok(len(rest))
 }
 
-fn read_to_end<R: io::Read>(from: &mut R, bytes: &mut vec<u8>) -> result<u64, string> uses io {
-    let rest = __rest_of_it(from)?;
+fn read_to_string<R: io::Read>(from: &mut R, text: &mut string) -> result<u64, IoError> uses io {
+    let (rest, why) = __rest_of_it(from);
+    // What was read before an error is there, if it is a text.
+    let is_text = __is_text(&rest);
+    if is_text {
+        text += rest;
+    }
+    if let some(why) = why {
+        return err(why);
+    }
+    if is_text { ok(len(rest)) } else { err(__no_text()) }
+}
+
+fn read_to_end<R: io::Read>(from: &mut R, bytes: &mut vec<u8>) -> result<u64, IoError> uses io {
+    let (rest, why) = __rest_of_it(from);
     for b in __as_bytes(&rest) {
         bytes.push(b);
     }
-    ok(len(rest))
+    match why {
+        some(why) => err(why),
+        none => ok(len(rest)),
+    }
 }
 
-fn bytes<R: io::Read>(from: &mut R) -> vec<result<u8, string>> uses io {
-    let mut out: vec<result<u8, string>> = [];
-    match __rest_of_it(from) {
-        ok(rest) => {
-            for b in __as_bytes(&rest) {
-                out.push(ok(b));
-            }
-        }
-        err(why) => out.push(err(why)),
+fn bytes<R: io::Read>(from: &mut R) -> vec<result<u8, IoError>> uses io {
+    let mut out: vec<result<u8, IoError>> = [];
+    let (rest, why) = __rest_of_it(from);
+    for b in __as_bytes(&rest) {
+        out.push(ok(b));
+    }
+    if let some(why) = why {
+        out.push(err(why));
     }
     out
 }
 
 // Reads at most `count` bytes: `r.take(count).read_to_string(&mut text)`.
-fn read_part<R: io::Read>(from: &mut R, count: u64, text: &mut string) -> result<u64, string> uses io {
+fn read_part<R: io::Read>(from: &mut R, count: u64, text: &mut string) -> result<u64, IoError> uses io {
     let mut part = "";
     while len(part) < to_i64(count) {
         if from.__read(to_i64(count) - len(part), &mut part)? == 0 {
@@ -66,23 +81,23 @@ fn read_part<R: io::Read>(from: &mut R, count: u64, text: &mut string) -> result
         }
     }
     if !__is_text(&part) {
-        return err("stream did not contain valid UTF-8");
+        return err(__no_text());
     }
     text += part;
     ok(len(part))
 }
 
-fn read_line<R: io::BufRead>(from: &mut R, text: &mut string) -> result<u64, string> uses io {
+fn read_line<R: io::BufRead>(from: &mut R, text: &mut string) -> result<u64, IoError> uses io {
     let mut line = "";
     let count = from.__read_up_to('\n', &mut line)?;
     if !__is_text(&line) {
-        return err("stream did not contain valid UTF-8");
+        return err(__no_text());
     }
     text += line;
     ok(count)
 }
 
-fn read_until<R: io::BufRead>(from: &mut R, last: u8, bytes: &mut vec<u8>) -> result<u64, string> uses io {
+fn read_until<R: io::BufRead>(from: &mut R, last: u8, bytes: &mut vec<u8>) -> result<u64, IoError> uses io {
     let mut part = "";
     let count = from.__read_up_to(to_i64(last), &mut part)?;
     for b in __as_bytes(&part) {
@@ -92,8 +107,8 @@ fn read_until<R: io::BufRead>(from: &mut R, last: u8, bytes: &mut vec<u8>) -> re
 }
 
 // The parts between the bytes `last`, without these.
-fn split<R: io::BufRead>(from: &mut R, last: u8) -> vec<result<vec<u8>, string>> uses io {
-    let mut out: vec<result<vec<u8>, string>> = [];
+fn split<R: io::BufRead>(from: &mut R, last: u8) -> vec<result<vec<u8>, IoError>> uses io {
+    let mut out: vec<result<vec<u8>, IoError>> = [];
     loop {
         let mut part: vec<u8> = [];
         match read_until(from, last, &mut part) {
@@ -114,13 +129,13 @@ fn split<R: io::BufRead>(from: &mut R, last: u8) -> vec<result<vec<u8>, string>>
 }
 
 // The next line without its line break, which a `for` over `lines` asks for one by one.
-fn next_line<R: io::BufRead>(from: &mut R) -> option<result<string, string>> uses io {
+fn next_line<R: io::BufRead>(from: &mut R) -> option<result<string, IoError>> uses io {
     let mut line = "";
     match from.__read_up_to('\n', &mut line) {
         ok(0) => none,
         ok(_) => {
             if !__is_text(&line) {
-                return some(err("stream did not contain valid UTF-8"));
+                return some(err(__no_text()));
             }
             __cut_line(&mut line);
             some(ok(line))
@@ -129,13 +144,18 @@ fn next_line<R: io::BufRead>(from: &mut R) -> option<result<string, string>> use
     }
 }
 
-// All lines that are left. One that cannot be read ends them.
-fn lines<R: io::BufRead>(from: &mut R) -> vec<result<string, string>> uses io {
-    let mut out: vec<result<string, string>> = [];
+// All lines that are left. One that is no text is an error among them, and any other error
+// ends them.
+fn lines<R: io::BufRead>(from: &mut R) -> vec<result<string, IoError>> uses io {
+    let mut out: vec<result<string, IoError>> = [];
     while let some(line) = next_line(from) {
-        let is_wrong = line.is_err();
+        let goes_on = match &line {
+            ok(_) => true,
+            err(IoError::Message(ErrorKind::InvalidData, _, _)) => true,
+            err(_) => false,
+        };
         out.push(line);
-        if is_wrong {
+        if !goes_on {
             break;
         }
     }

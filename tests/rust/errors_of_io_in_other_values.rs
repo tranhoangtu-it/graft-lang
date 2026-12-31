@@ -1,0 +1,3 @@
+use std::io; #[derive(Debug)] struct Report { failures: Vec<io::Error>, last: Option<io::Error> }
+fn main() { let mut r = Report { failures: vec![], last: None }; for k in [io::ErrorKind::NotFound, io::ErrorKind::Interrupted, io::ErrorKind::WriteZero] { r.failures.push(io::Error::new(k, format!("n{}", r.failures.len()))); } r.last = r.failures.pop(); println!("{r:?}"); println!("{r:#?}"); for f in &r.failures { println!("{f} {}", f.kind()); }
+ let n = r.failures.iter().filter(|e| e.kind() == io::ErrorKind::NotFound).count(); println!("{n}"); let kinds: Vec<io::ErrorKind> = r.failures.iter().map(|e| e.kind()).collect(); println!("{kinds:?}"); }

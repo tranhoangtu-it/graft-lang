@@ -1,21 +1,21 @@
 // What can be done with anything that has the trait `Write`.
-fn write<W: io::Write>(to: &mut W, data: &[u8]) -> result<u64, string> uses io {
+fn write<W: io::Write>(to: &mut W, data: &[u8]) -> result<u64, IoError> uses io {
     to.__write(data)
 }
 
-fn write_all<W: io::Write>(to: &mut W, data: &[u8]) -> result<unit, string> uses io {
+fn write_all<W: io::Write>(to: &mut W, data: &[u8]) -> result<unit, IoError> uses io {
     to.__write_text(&__text_of(data))
 }
 
-fn write_string<W: io::Write>(to: &mut W, text: &string) -> result<unit, string> uses io {
+fn write_string<W: io::Write>(to: &mut W, text: &string) -> result<unit, IoError> uses io {
     to.__write_text(text)
 }
 
-fn write_formatted<W: io::Write>(to: &mut W, text: &string) -> result<unit, string> uses io {
+fn write_formatted<W: io::Write>(to: &mut W, text: &string) -> result<unit, IoError> uses io {
     to.__write_text(text)
 }
 
-fn write_formatted_line<W: io::Write>(to: &mut W, text: &string) -> result<unit, string> uses io {
+fn write_formatted_line<W: io::Write>(to: &mut W, text: &string) -> result<unit, IoError> uses io {
     let line = text + "\n";
     to.__write_text(&line)
 }
@@ -42,7 +42,7 @@ fn flush<W: io::Write>(to: &mut W) uses io {
 }
 
 // `flush` in a program with a writer of its own.
-fn flush_all<W: io::Write>(to: &mut W) -> result<unit, string> uses io {
+fn flush_all<W: io::Write>(to: &mut W) -> result<unit, IoError> uses io {
     to.__flush()
 }
 

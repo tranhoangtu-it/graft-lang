@@ -1,0 +1,4 @@
+Fine Ok(1)
+error Err((Other, "status"))
+Late(3) Err((TimedOut, "late by 3"))
+Some("3 is odd") 4

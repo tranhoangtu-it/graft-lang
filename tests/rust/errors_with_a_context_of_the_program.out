@@ -1,0 +1,5 @@
+Some(5)
+reading a number: invalid digit found in string
+opening gone: gone
+Context { message: "opening gone", cause: Custom { kind: NotFound, error: "gone" } }
+reading a number <- Some("invalid digit found in string")

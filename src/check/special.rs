@@ -710,6 +710,16 @@ impl<'s> Checker<'s> {
                 self.lend(n, 0, None, cx);
                 Ty::with_args("option", &[ERROR])
             }
+            // A copy of the value that knows its type, and how the types of values made in that way
+            // are told apart: by the address of what comes with one.
+            "__kept" => {
+                self.lend(n, 0, None, cx);
+                crate::traits::KEPT
+            }
+            "__table_of" => {
+                self.lend(n, 0, None, cx);
+                Ty::I64
+            }
             "__start" | "__unset" | "__parsed" | "__tried" => {
                 for i in 0..n.kids.len() {
                     self.lend(n, i, None, cx);

@@ -1,0 +1,5 @@
+1
+bad header on line 4 Custom { kind: InvalidData, error: BadHeader { line: 4 } } InvalidData
+line 4
+true
+Some("bad header on line 4")

@@ -988,18 +988,27 @@ impl<'a> Machine<'a> {
             ("is_none" | "is_err", _) => Val::Bool(!good),
             ("unwrap" | "expect" | "unwrap_or", _) if good => holds[0].clone(),
             ("unwrap_or", _) => rest[0].clone(),
-            ("unwrap", "none") => return fail("`unwrap` of `none`".to_string()),
+            ("unwrap", "none") => {
+                return fail("called `Option::unwrap()` on a `None` value".to_string());
+            }
             ("unwrap", _) => {
-                let why = shown(&holds[0], false);
-                return fail(format!("`unwrap` of an error: {why}"));
+                let why = shown(&holds[0], true);
+                return fail(format!(
+                    "called `Result::unwrap()` on an `Err` value: {why}"
+                ));
             }
             ("expect", "none") => return fail(shown(&rest[0], false)),
             ("expect", _) => {
-                let (what, why) = (shown(&rest[0], false), shown(&holds[0], false));
+                let (what, why) = (shown(&rest[0], false), shown(&holds[0], true));
                 return fail(format!("{what}: {why}"));
             }
             ("unwrap_err", "err") => holds[0].clone(),
-            ("unwrap_err", _) => return fail("`unwrap_err` of `ok`".to_string()),
+            ("unwrap_err", _) => {
+                let has = shown(&holds[0], true);
+                return fail(format!(
+                    "called `Result::unwrap_err()` on an `Ok` value: {has}"
+                ));
+            }
             ("ok_or", _) if good => Val::variant("ok", 0, holds.to_vec()),
             ("ok_or", _) => Val::variant("err", 1, rest.to_vec()),
             ("ok_value", _) => Val::option(good.then(|| holds[0].clone())),

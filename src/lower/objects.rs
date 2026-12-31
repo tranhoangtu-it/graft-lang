@@ -87,7 +87,7 @@ pub(super) fn number_of(ty: Ty) -> i64 {
 impl Lowerer<'_> {
     // ---- making one -------------------------------------------------------
 
-    fn object_table(&mut self, ty: Ty, of: Ty) -> Expr {
+    pub(super) fn object_table(&mut self, ty: Ty, of: Ty) -> Expr {
         Expr::Table(self.need(Instance::Object(ty, of)))
     }
 

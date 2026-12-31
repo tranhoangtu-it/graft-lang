@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Fix;
-use crate::types::{Ty, ERROR, I128, U128};
+use crate::types::{as_text, Ty, ERROR, I128, U128};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -36,7 +36,7 @@ pub(super) struct Leaving<'a> {
 
 /// Whether a value of type `got` is made an `error` where one is called for.
 pub(super) fn becomes_error(want: Ty, got: Ty) -> bool {
-    let is_known = !matches!(got, Ty::Infer(_) | Ty::Unit | Ty::Fn(..) | Ty::Param(_));
+    let is_known = !matches!(got, Ty::Infer(_) | Ty::Unit | Ty::Fn(..));
     want == ERROR && got != ERROR && is_known
 }
 
@@ -118,6 +118,10 @@ impl<'s> Checker<'s> {
             cx.note_target(n, ANY_ERROR, &[from]);
             return None;
         }
+        if let Some(function) = as_text(from).filter(|_| to == Ty::String) {
+            cx.note_target(n, function, &[]);
+            return None;
+        }
         let sigs: &'s Signatures = self.sigs;
         if let Some((full, sig, args)) = sigs.conversion(from, to).filter(|_| to != from) {
             for effect in &sig.effects {
@@ -131,7 +135,8 @@ impl<'s> Checker<'s> {
         }
         let hint = match to {
             Ty::Named(owner, _) if !crate::types::BUILTIN_TYPES.contains(&owner) => format!(
-                "; a function `fn {owner}::from(e: {}) -> {}` says how it becomes one, or `map_err` in front of the `?`",
+                "; a function `fn {}::from(e: {}) -> {}` says how it becomes one, or `map_err` in front of the `?`",
+                to.name(),
                 from.name(),
                 to.name()
             ),
@@ -228,7 +233,8 @@ impl<'s> Checker<'s> {
             to.name(),
             match to {
                 Ty::Named(owner, _) if !crate::types::BUILTIN_TYPES.contains(&owner) => format!(
-                    "; a function `fn {owner}::from(x: {}) -> {}` would",
+                    "; a function `fn {}::from(x: {}) -> {}` would",
+                    to.name(),
                     got.name(),
                     to.name()
                 ),

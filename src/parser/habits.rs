@@ -290,10 +290,13 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         }
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
+        ("io::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::named("io::Error")]),
+        ("io::Error", []) => Ty::named("io::Error"),
         // What went wrong is told by a text here.
-        ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
-        ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
-        ("io::Error" | "serde_json::Error" | "fmt::Error", []) => Ty::String,
+        ("serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
+        ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::named("fmt::Error")]),
+        ("fmt::Error", []) => Ty::named("fmt::Error"),
+        ("serde_json::Error", []) => Ty::String,
         (
             name @ ("num::ParseIntError"
             | "num::ParseFloatError"
@@ -415,12 +418,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
-        // What went wrong is a text here.
-        "fmt::Error" => Some(Node::new(
-            Kind::Str,
-            "an error occurred when formatting an argument",
-            vec![],
-        )),
+        "fmt::Error" => named("fmt::Error"),
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
@@ -457,16 +455,13 @@ pub(super) fn variant(name: &str) -> &str {
 }
 
 fn is_library_variant(name: &str) -> bool {
-    name.starts_with("Shutdown::") || name.starts_with("ErrorKind::")
+    name.starts_with("Shutdown::")
 }
 
-/// `std::net::Shutdown::Both` as `Shutdown::Both`, and likewise the kinds of errors.
+/// `std::net::Shutdown::Both` as `Shutdown::Both`.
 fn of_library(name: &str) -> &str {
     let inside = name.strip_prefix("std::").unwrap_or(name);
-    let inside = ["net::", "io::"]
-        .iter()
-        .find_map(|module| inside.strip_prefix(module))
-        .unwrap_or(inside);
+    let inside = inside.strip_prefix("net::").unwrap_or(inside);
     match is_library_variant(inside) {
         true => inside,
         false => name,
@@ -590,6 +585,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("process::Stdio", "piped", 0) => "Stdio::piped",
         ("process::Stdio", "null", 0) => "Stdio::null",
         ("process::Stdio", "inherit", 0) => "Stdio::inherit",
+        // No code runs any more once something went wrong for good.
+        ("thread", "panicking", 0) => return Ok(Node::new(Kind::Bool, "false", vec![])),
+        ("std::error::Error" | "error::Error", "source", 1) => ".source",
         ("env", "var", 1) => "env_var",
         ("env", "set_var", 2) => "set_env",
         ("env", "remove_var", 1) => "remove_env",
@@ -618,6 +616,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("process", "id", 0) => "process_id",
         ("String", "from_utf8_lossy", 1) => "from_utf8_lossy",
         ("String", "from_utf8", 1) => "string::from_utf8",
+        ("str", "from_utf8", 1) => "string::of_utf8",
         ("serde_json", "from_str", 1) => "from_json",
         ("serde_json", "from_value", 1) => "from_value",
         ("serde_json", "to_string", 1) => "try_to_json",

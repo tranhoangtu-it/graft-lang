@@ -62,14 +62,28 @@ fn File::options() -> OpenOptions {
     OpenOptions::new()
 }
 
-fn OpenOptions::open<P>(o: &OpenOptions, path: &P) -> result<File, string> uses io {
+// Which options do not go together, in the words of Rust.
+fn __wrong_options(o: &OpenOptions) -> string {
+    let writes = o.write || o.append;
+    if !o.read && !writes {
+        "must specify at least one of read, write, or append access"
+    } else if !writes && (o.truncate || o.create || o.create_new) {
+        "creating or truncating a file requires write or append access"
+    } else if o.append && o.truncate && !o.create_new {
+        __APPEND_AND_TRUNCATE
+    } else {
+        ""
+    }
+}
+
+fn OpenOptions::open<P>(o: &OpenOptions, path: &P) -> result<File, IoError> uses io {
     let path = to_string(path);
     if !__is_sound(path) {
-        return err(__path_error_text("open", path));
+        return err(__unsound("open", path));
     }
-    let writes = o.write || o.append;
-    if !o.read && !writes || !writes && (o.truncate || o.create || o.create_new) || o.append && o.truncate {
-        return err(format("cannot open `{}`: these options do not go together", path));
+    let wrong = __wrong_options(o);
+    if wrong != "" {
+        return err(IoError::new(ErrorKind::InvalidInput, wrong));
     }
     let file = __open_with(path, o);
     if file < 0 {
@@ -79,14 +93,14 @@ fn OpenOptions::open<P>(o: &OpenOptions, path: &P) -> result<File, string> uses 
 }
 
 // Opens a file to read it.
-fn File::open<P>(path: &P) -> result<File, string> uses io {
+fn File::open<P>(path: &P) -> result<File, IoError> uses io {
     let mut options = OpenOptions::new();
     options.read = true;
     OpenOptions::open(&options, path)
 }
 
 // Opens a file to write it from the start, in place of one that was there.
-fn File::create<P>(path: &P) -> result<File, string> uses io {
+fn File::create<P>(path: &P) -> result<File, IoError> uses io {
     let mut options = OpenOptions::new();
     options.write = true;
     options.create = true;
@@ -94,7 +108,7 @@ fn File::create<P>(path: &P) -> result<File, string> uses io {
     OpenOptions::open(&options, path)
 }
 
-fn File::create_new<P>(path: &P) -> result<File, string> uses io {
+fn File::create_new<P>(path: &P) -> result<File, IoError> uses io {
     let mut options = OpenOptions::new();
     options.read = true;
     options.write = true;
@@ -157,7 +171,7 @@ fn __file_clone(file: &File) -> File {
     File { state, kept: clone(file.kept), at: file.at, out: "", buffered: file.buffered }
 }
 
-fn __file_put(file: &mut File, from: i64, count: i64) -> result<unit, string> {
+fn __file_put(file: &mut File, from: i64, count: i64) -> result<unit, IoError> {
     let number = __file_number(file);
     if file.buffered {
         __poke(__at(&mut file.out), __add_bytes(__word(file.out), from, count));
@@ -166,7 +180,7 @@ fn __file_put(file: &mut File, from: i64, count: i64) -> result<unit, string> {
         }
         let code = __file_flush(file);
         if code != 0 {
-            return err(format("cannot write to the file: {}", __error_text(code)));
+            return err(__io_error("cannot write to the file", code));
         }
         return ok();
     }
@@ -175,7 +189,7 @@ fn __file_put(file: &mut File, from: i64, count: i64) -> result<unit, string> {
     while left > 0 {
         let n = __write_some(number, at, left);
         if n <= 0 {
-            return err(format("cannot write to the file: {}", __error_text(-n)));
+            return err(__write_failed("cannot write to the file", n));
         }
         at += n;
         left -= n;
@@ -185,7 +199,7 @@ fn __file_put(file: &mut File, from: i64, count: i64) -> result<unit, string> {
 
 fn File::write_text(file: &mut File, text: &string) uses io {
     if let err(why) = __file_put(file, __word(text) + 8, len(text)) {
-        panic("{}", why);
+        panic("{}", IoError::told(why));
     }
 }
 
@@ -194,7 +208,7 @@ fn File::write_line(file: &mut File, text: &string) uses io {
     File::write_text(file, &line);
 }
 
-fn File::write_all(file: &mut File, bytes: &[u8]) -> result<unit, string> uses io {
+fn File::write_all(file: &mut File, bytes: &[u8]) -> result<unit, IoError> uses io {
     let mut text = "";
     for b in bytes {
         text.push(to_i64(b));
@@ -209,20 +223,20 @@ fn File::flush(file: &mut File) uses io {
     }
 }
 
-fn File::sync_all(file: &mut File) -> result<unit, string> uses io {
+fn File::sync_all(file: &mut File) -> result<unit, IoError> uses io {
     let code = __file_flush(file);
     if code != 0 {
-        return err(format("cannot write to the file: {}", __error_text(code)));
+        return err(__io_error("cannot write to the file", code));
     }
     let code = __sync(__file_number(file));
     if code != 0 {
-        return err(format("cannot write to the file: {}", __error_text(code)));
+        return err(__io_error("cannot write to the file", code));
     }
     ok()
 }
 
 // Reads more into what is kept of a file. False at its end.
-fn __file_fill(file: &mut File) -> result<bool, string> {
+fn __file_fill(file: &mut File) -> result<bool, IoError> {
     let number = __file_number(file);
     __compact(&mut file.kept, &mut file.at);
     let block = __alloc(65536);
@@ -232,7 +246,7 @@ fn __file_fill(file: &mut File) -> result<bool, string> {
     }
     __free(block);
     if n < 0 {
-        return err(format("cannot read the file: {}", __error_text(-n)));
+        return err(__io_error("cannot read the file", -n));
     }
     ok(n > 0)
 }
@@ -257,7 +271,7 @@ fn __pass_on(kept: &string, at: &mut i64, count: i64, text: &mut string) {
 
 // Adds the next line to `text`, with its line break, and gives how many bytes that are:
 // 0 at the end.
-fn File::read_line(file: &mut File, text: &mut string) -> result<i64, string> uses io {
+fn File::read_line(file: &mut File, text: &mut string) -> result<i64, IoError> uses io {
     let mut from = file.at;
     loop {
         let found = __find_part(file.kept, "\n", from);
@@ -276,7 +290,7 @@ fn File::read_line(file: &mut File, text: &mut string) -> result<i64, string> us
     ok(count)
 }
 
-fn File::read_to_string(file: &mut File, text: &mut string) -> result<i64, string> uses io {
+fn File::read_to_string(file: &mut File, text: &mut string) -> result<i64, IoError> uses io {
     let mut more = __file_fill(file)?;
     while more {
         more = __file_fill(file)?;
@@ -286,7 +300,7 @@ fn File::read_to_string(file: &mut File, text: &mut string) -> result<i64, strin
     ok(count)
 }
 
-fn File::read_to_end(file: &mut File, bytes: &mut vec<u8>) -> result<i64, string> uses io {
+fn File::read_to_end(file: &mut File, bytes: &mut vec<u8>) -> result<i64, IoError> uses io {
     let mut text = "";
     let count = File::read_to_string(file, &mut text)?;
     for i in 0..len(text) {
@@ -296,7 +310,7 @@ fn File::read_to_end(file: &mut File, bytes: &mut vec<u8>) -> result<i64, string
 }
 
 // The next line without its line break, which a `for` over `lines` asks for one by one.
-fn File::next_line(file: &mut File) -> option<result<string, string>> uses io {
+fn File::next_line(file: &mut File) -> option<result<string, IoError>> uses io {
     let mut line = "";
     match File::read_line(file, &mut line) {
         ok(0) => none,
@@ -321,9 +335,9 @@ fn __cut_line(line: &mut string) {
 }
 
 // All lines that are left. A `for` over them takes one at a time, see `next_line`.
-fn File::lines(file: File) -> vec<result<string, string>> uses io {
+fn File::lines(file: File) -> vec<result<string, IoError>> uses io {
     let mut from = file;
-    let mut out: vec<result<string, string>> = [];
+    let mut out: vec<result<string, IoError>> = [];
     loop {
         let next = File::next_line(&mut from);
         match next {
@@ -340,27 +354,27 @@ fn File::lines(file: File) -> vec<result<string, string>> uses io {
     out
 }
 
-fn File::metadata(file: &File) -> result<Metadata, string> uses io {
+fn File::metadata(file: &File) -> result<Metadata, IoError> uses io {
     __metadata_of(__file_number(file))
 }
 
-fn File::set_len(file: &mut File, size: u64) -> result<unit, string> uses io {
+fn File::set_len(file: &mut File, size: u64) -> result<unit, IoError> uses io {
     __file_flush(file);
     let code = __set_length(__file_number(file), to_i64(size));
     if code != 0 {
-        return err(format("cannot cut the file: {}", __error_text(code)));
+        return err(__io_error("cannot cut the file", code));
     }
     ok()
 }
 
 // Moves to `at` bytes from the start.
-fn File::seek_to(file: &mut File, at: u64) -> result<unit, string> uses io {
+fn File::seek_to(file: &mut File, at: u64) -> result<unit, IoError> uses io {
     __file_flush(file);
     file.kept.clear();
     file.at = 0;
     let code = __seek(__file_number(file), to_i64(at));
     if code != 0 {
-        return err(format("cannot move in the file: {}", __error_text(code)));
+        return err(__io_error("cannot move in the file", code));
     }
     ok()
 }
@@ -392,7 +406,7 @@ fn Metadata::is_symlink(m: &Metadata) -> bool {
 }
 
 // When the contents were last written.
-fn Metadata::modified(m: &Metadata) -> result<SystemTime, string> {
+fn Metadata::modified(m: &Metadata) -> result<SystemTime, IoError> {
     ok(SystemTime { secs: m.secs, nanos: m.nanos })
 }
 
@@ -400,17 +414,17 @@ fn Metadata::file_type(m: &Metadata) -> Metadata {
     clone(m)
 }
 
-fn metadata(path: &string) -> result<Metadata, string> uses io {
+fn metadata(path: &string) -> result<Metadata, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("look at", path));
+        return err(__unsound("look at", path));
     }
     __stat(path, true)
 }
 
 // Of a link itself, not of what it leads to.
-fn symlink_metadata(path: &string) -> result<Metadata, string> uses io {
+fn symlink_metadata(path: &string) -> result<Metadata, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("look at", path));
+        return err(__unsound("look at", path));
     }
     __stat(path, false)
 }
@@ -421,12 +435,12 @@ fn is_file(path: &string) -> bool uses io {
 
 // ---- whole files and folders --------------------------------------------------
 
-fn read_bytes(path: &string) -> result<vec<u8>, string> uses io {
+fn read_bytes(path: &string) -> result<vec<u8>, IoError> uses io {
     let text = read_file(path)?;
     ok(__as_bytes(&text))
 }
 
-fn write_bytes(path: &string, bytes: &[u8]) -> result<unit, string> uses io {
+fn write_bytes(path: &string, bytes: &[u8]) -> result<unit, IoError> uses io {
     let mut text = "";
     for b in bytes {
         text.push(to_i64(b));
@@ -435,11 +449,15 @@ fn write_bytes(path: &string, bytes: &[u8]) -> result<unit, string> uses io {
 }
 
 // Makes the folder and those above it that are missing.
-fn create_dir_all(path: &string) -> result<unit, string> uses io {
+fn create_dir_all(path: &string) -> result<unit, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("create", path));
+        return err(__unsound("create", path));
     }
-    if path == "" || __kind_of(path) == 2 {
+    if path == "" {
+        return ok();
+    }
+    let code = __create_dir(path);
+    if code == 0 || __kind_of(path) == 2 {
         return ok();
     }
     let mut end = len(path);
@@ -452,9 +470,11 @@ fn create_dir_all(path: &string) -> result<unit, string> uses io {
     while end > 1 && __is_separator(path[end - 1]) {
         end -= 1;
     }
-    if end > 0 && end < len(path) && path[end - 1] != ':' {
-        create_dir_all(path[0..end])?;
+    // Only where nothing is there yet does it help to make what is above.
+    if __error_kind(code) != ErrorKind::NotFound || end == 0 || end >= len(path) || path[end - 1] == ':' {
+        return err(__file_error("create", path, code));
     }
+    create_dir_all(path[0..end])?;
     let code = __create_dir(path);
     // Another program may have made it just now.
     if code != 0 && __kind_of(path) != 2 {
@@ -463,9 +483,9 @@ fn create_dir_all(path: &string) -> result<unit, string> uses io {
     ok()
 }
 
-fn remove_dir(path: &string) -> result<unit, string> uses io {
+fn remove_dir(path: &string) -> result<unit, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("remove", path));
+        return err(__unsound("remove", path));
     }
     let code = __remove_dir(path);
     if code != 0 {
@@ -476,9 +496,12 @@ fn remove_dir(path: &string) -> result<unit, string> uses io {
 
 // Removes a folder with all that is in it. A link in it is removed, and what it leads
 // to stays as it is.
-fn remove_dir_all(path: &string) -> result<unit, string> uses io {
-    if !__is_sound(path) || path == "" {
-        return err(__path_error_text("remove", path));
+fn remove_dir_all(path: &string) -> result<unit, IoError> uses io {
+    if !__is_sound(path) {
+        return err(__unsound("remove", path));
+    }
+    if path == "" {
+        return err(__file_error("remove", path, __NO_PATH));
     }
     let top = __stat(path, false)?;
     if top.kind == 3 {
@@ -498,13 +521,13 @@ fn remove_dir_all(path: &string) -> result<unit, string> uses io {
     remove_dir(path)
 }
 
-fn rename<P>(from: &string, to: &P) -> result<unit, string> uses io {
+fn rename<P>(from: &string, to: &P) -> result<unit, IoError> uses io {
     let to = to_string(to);
     if !__is_sound(from) {
-        return err(__path_error_text("rename", from));
+        return err(__unsound("rename", from));
     }
     if !__is_sound(to) {
-        return err(__path_error_text("rename", to));
+        return err(__unsound("rename", to));
     }
     let code = __rename(from, to);
     if code != 0 {
@@ -514,15 +537,15 @@ fn rename<P>(from: &string, to: &P) -> result<unit, string> uses io {
 }
 
 // Copies the contents of a file and says how many bytes that are.
-fn copy_file<P>(from: &string, to: &P) -> result<u64, string> uses io {
+fn copy_file<P>(from: &string, to: &P) -> result<u64, IoError> uses io {
     let to = to_string(to);
     if metadata(from)?.kind != 1 {
-        return err(format("cannot copy `{}`: it is no file", from));
+        return err(__not_copied(from));
     }
     let mut source = File::open(from)?;
     // Writing over the file that is read would empty it first.
     if __same_file(from, &to) {
-        return err(format("cannot copy `{}` onto itself", from));
+        return err(__onto_itself(from));
     }
     let mut target = File::create(&to)?;
     let block = __alloc(65536);
@@ -563,18 +586,18 @@ fn DirEntry::file_name(e: &DirEntry) -> string {
     clone(e.name)
 }
 
-fn DirEntry::metadata(e: &DirEntry) -> result<Metadata, string> uses io {
+fn DirEntry::metadata(e: &DirEntry) -> result<Metadata, IoError> uses io {
     let path = __joined(e.folder, e.name);
     __stat(&path, false)
 }
 
-fn DirEntry::file_type(e: &DirEntry) -> result<Metadata, string> uses io {
+fn DirEntry::file_type(e: &DirEntry) -> result<Metadata, IoError> uses io {
     DirEntry::metadata(e)
 }
 
 // The entries of a folder, in the order of their names.
-fn read_dir(path: &string) -> result<vec<result<DirEntry, string>>, string> uses io {
-    let mut out: vec<result<DirEntry, string>> = [];
+fn read_dir(path: &string) -> result<vec<result<DirEntry, IoError>>, IoError> uses io {
+    let mut out: vec<result<DirEntry, IoError>> = [];
     for name in list_dir(path)? {
         out.push(ok(DirEntry { folder: path.clone(), name: name.clone() }));
     }
@@ -583,13 +606,13 @@ fn read_dir(path: &string) -> result<vec<result<DirEntry, string>>, string> uses
 
 // Everything below a folder, each folder before what is in it. Links are listed and
 // not followed.
-fn walk(path: &string) -> result<vec<PathBuf>, string> uses io {
+fn walk(path: &string) -> result<vec<PathBuf>, IoError> uses io {
     let mut out: vec<PathBuf> = [];
     __walk(path, &mut out)?;
     ok(out)
 }
 
-fn __walk(path: &string, out: &mut vec<PathBuf>) -> result<unit, string> uses io {
+fn __walk(path: &string, out: &mut vec<PathBuf>) -> result<unit, IoError> uses io {
     for name in list_dir(path)? {
         let inside = __joined(path, name);
         out.push(PathBuf { text: inside.clone() });
@@ -612,14 +635,14 @@ fn __temp_name() -> string uses io {
 }
 
 // A new empty file of its own in the folder for temporary files.
-fn create_temp_file() -> result<PathBuf, string> uses io {
+fn create_temp_file() -> result<PathBuf, IoError> uses io {
     let path = __temp_name();
     File::create_new(&path)?;
     ok(PathBuf { text: path })
 }
 
 // A new empty folder of its own there.
-fn create_temp_dir() -> result<PathBuf, string> uses io {
+fn create_temp_dir() -> result<PathBuf, IoError> uses io {
     let path = __temp_name();
     create_dir(&path)?;
     ok(PathBuf { text: path })
@@ -919,72 +942,72 @@ fn PathBuf::is_file(p: &PathBuf) -> bool uses io {
     is_file(&p.text)
 }
 
-fn PathBuf::metadata(p: &PathBuf) -> result<Metadata, string> uses io {
+fn PathBuf::metadata(p: &PathBuf) -> result<Metadata, IoError> uses io {
     metadata(&p.text)
 }
 
-fn PathBuf::symlink_metadata(p: &PathBuf) -> result<Metadata, string> uses io {
+fn PathBuf::symlink_metadata(p: &PathBuf) -> result<Metadata, IoError> uses io {
     symlink_metadata(&p.text)
 }
 
-fn PathBuf::read_dir(p: &PathBuf) -> result<vec<result<DirEntry, string>>, string> uses io {
+fn PathBuf::read_dir(p: &PathBuf) -> result<vec<result<DirEntry, IoError>>, IoError> uses io {
     read_dir(&p.text)
 }
 
 // The functions that take a path as a text take a `PathBuf` as well.
-fn PathBuf::read_file(p: &PathBuf) -> result<string, string> uses io {
+fn PathBuf::read_file(p: &PathBuf) -> result<string, IoError> uses io {
     read_file(&p.text)
 }
 
-fn PathBuf::read_bytes(p: &PathBuf) -> result<vec<u8>, string> uses io {
+fn PathBuf::read_bytes(p: &PathBuf) -> result<vec<u8>, IoError> uses io {
     read_bytes(&p.text)
 }
 
-fn PathBuf::write_file(p: &PathBuf, contents: &string) -> result<unit, string> uses io {
+fn PathBuf::write_file(p: &PathBuf, contents: &string) -> result<unit, IoError> uses io {
     write_file(&p.text, contents)
 }
 
-fn PathBuf::write_bytes(p: &PathBuf, bytes: &[u8]) -> result<unit, string> uses io {
+fn PathBuf::write_bytes(p: &PathBuf, bytes: &[u8]) -> result<unit, IoError> uses io {
     write_bytes(&p.text, bytes)
 }
 
-fn PathBuf::append_file(p: &PathBuf, contents: &string) -> result<unit, string> uses io {
+fn PathBuf::append_file(p: &PathBuf, contents: &string) -> result<unit, IoError> uses io {
     append_file(&p.text, contents)
 }
 
-fn PathBuf::list_dir(p: &PathBuf) -> result<vec<string>, string> uses io {
+fn PathBuf::list_dir(p: &PathBuf) -> result<vec<string>, IoError> uses io {
     list_dir(&p.text)
 }
 
-fn PathBuf::create_dir(p: &PathBuf) -> result<unit, string> uses io {
+fn PathBuf::create_dir(p: &PathBuf) -> result<unit, IoError> uses io {
     create_dir(&p.text)
 }
 
-fn PathBuf::create_dir_all(p: &PathBuf) -> result<unit, string> uses io {
+fn PathBuf::create_dir_all(p: &PathBuf) -> result<unit, IoError> uses io {
     create_dir_all(&p.text)
 }
 
-fn PathBuf::remove_file(p: &PathBuf) -> result<unit, string> uses io {
+fn PathBuf::remove_file(p: &PathBuf) -> result<unit, IoError> uses io {
     remove_file(&p.text)
 }
 
-fn PathBuf::remove_dir(p: &PathBuf) -> result<unit, string> uses io {
+fn PathBuf::remove_dir(p: &PathBuf) -> result<unit, IoError> uses io {
     remove_dir(&p.text)
 }
 
-fn PathBuf::remove_dir_all(p: &PathBuf) -> result<unit, string> uses io {
+fn PathBuf::remove_dir_all(p: &PathBuf) -> result<unit, IoError> uses io {
     remove_dir_all(&p.text)
 }
 
-fn PathBuf::rename<P>(p: &PathBuf, to: &P) -> result<unit, string> uses io {
+fn PathBuf::rename<P>(p: &PathBuf, to: &P) -> result<unit, IoError> uses io {
     rename(&p.text, to)
 }
 
-fn PathBuf::copy_file<P>(p: &PathBuf, to: &P) -> result<u64, string> uses io {
+fn PathBuf::copy_file<P>(p: &PathBuf, to: &P) -> result<u64, IoError> uses io {
     copy_file(&p.text, to)
 }
 
-fn PathBuf::walk(p: &PathBuf) -> result<vec<PathBuf>, string> uses io {
+fn PathBuf::walk(p: &PathBuf) -> result<vec<PathBuf>, IoError> uses io {
     walk(&p.text)
 }
 

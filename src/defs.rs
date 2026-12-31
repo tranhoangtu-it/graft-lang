@@ -15,8 +15,8 @@ use crate::prelude::Catalog;
 use crate::projected::{following, follows};
 use crate::traits::{Method, TraitDef, SELF};
 use crate::types::{
-    guarded_type, intern, is_tuple, tuple_name, Ty, Whole, BUILTIN_TYPES, CHILD_STDIN, HANDLES,
-    LIBRARY_TYPES, MAX_TUPLE, SOCKET, TUPLE_FIELDS,
+    guarded_type, intern, is_tuple, tuple_name, Ty, Whole, BUILTIN_TYPES, CHILD_STDIN, ERROR_KIND,
+    HANDLES, IO_ERROR, LIBRARY_TYPES, MAX_TUPLE, SOCKET, TUPLE_FIELDS,
 };
 
 /// What a path starts with that is seen from the root of the program or the package, where the
@@ -616,8 +616,9 @@ impl Signatures {
         match item.kind {
             Kind::Fn => {
                 let sig = self.sig_of(item, module, &[]);
-                if let Some(owner) = converts_to(&item.val).filter(|_| sig.params.len() == 1) {
-                    let known = self.conversions.entry(owner.to_string()).or_default();
+                let owner = converts_to(&item.val).filter(|_| sig.params.len() == 1);
+                if let Some(owner) = owner.map(|of| self.owner_of(of, module)) {
+                    let known = self.conversions.entry(owner).or_default();
                     known.push(item.val.clone());
                     known.sort_unstable();
                 }
@@ -661,6 +662,14 @@ impl Signatures {
             }
             _ => {}
         }
+    }
+
+    /// The full name of the type in `<io::Error>::from_text`, which belongs to one that is
+    /// declared elsewhere, and `owner` as it is for any other.
+    fn owner_of(&self, owner: &str, module: &str) -> String {
+        let inside = owner.split_once('<').and_then(|(_, o)| o.strip_suffix('>'));
+        let of = inside.and_then(|of| self.find_type(of, module));
+        of.unwrap_or(owner).to_string()
     }
 
     /// Notes where a function or a constant is that belongs to a type which is not declared in
@@ -735,7 +744,8 @@ impl Signatures {
             all.retain(|full| full != name);
             !all.is_empty()
         });
-        if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
+        let owner = converts_to(name).map(|of| self.owner_of(of, module_of(name)));
+        if let Some(known) = owner.and_then(|of| self.conversions.get_mut(&of)) {
             known.retain(|full| full != name);
         }
         self.types.remove(name);
@@ -851,6 +861,10 @@ impl Signatures {
     /// The function that makes a value of type `to` of one of type `from`, with its type
     /// arguments.
     pub(crate) fn conversion(&self, from: Ty, to: Ty) -> Option<(&str, &FnSig, Vec<Ty>)> {
+        if (from, to) == (ERROR_KIND, IO_ERROR) {
+            let full = "std::IoError::from";
+            return Some((full, self.function(full)?, Vec::new()));
+        }
         if self.conversions.is_empty() {
             return None;
         }
@@ -988,7 +1002,13 @@ impl Signatures {
         let package =
             (!package.is_empty() && package != module).then(|| format!("{package}::{name}"));
         let plain = self.reaches(name, module).then(|| name.to_string());
-        let library = Some(format!("{LIBRARY}::{name}"));
+        // `io::Error::new`
+        let short = name.strip_prefix("std::").unwrap_or(name);
+        let library = match short.strip_prefix("io::Error::") {
+            Some(function) => format!("{}::{function}", crate::types::IO_ERROR_NAME),
+            None => format!("{LIBRARY}::{name}"),
+        };
+        let library = Some(library);
         let mut all = [inside, package, plain, library];
         if !self.packages.is_empty() {
             for one in &mut all {
@@ -1264,7 +1284,7 @@ impl Signatures {
         let mut pending = vec![ty];
         while let Some(t) = pending.pop() {
             match t {
-                Ty::Dyn(..) => return true,
+                Ty::Dyn(..) if t != crate::traits::KEPT => return true,
                 Ty::Named(name, args) => {
                     if self.destructors.contains_key(name) {
                         return true;

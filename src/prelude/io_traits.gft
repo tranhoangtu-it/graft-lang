@@ -5,19 +5,19 @@
 // and `reading.gft`. Bytes go around in strings, which may then be no text.
 
 trait Write {
-    fn __write(self: &mut Self, data: &[u8]) -> result<u64, string> uses io;
-    fn __write_text(self: &mut Self, text: &string) -> result<unit, string> uses io;
-    fn __flush(self: &mut Self) -> result<unit, string> uses io;
+    fn __write(self: &mut Self, data: &[u8]) -> result<u64, IoError> uses io;
+    fn __write_text(self: &mut Self, text: &string) -> result<unit, IoError> uses io;
+    fn __flush(self: &mut Self) -> result<unit, IoError> uses io;
 }
 
 trait Read {
     // Adds at most `count` bytes to `text` and gives how many: 0 at the end.
-    fn __read(self: &mut Self, count: i64, text: &mut string) -> result<u64, string> uses io;
+    fn __read(self: &mut Self, count: i64, text: &mut string) -> result<u64, IoError> uses io;
 }
 
 trait BufRead: io::Read {
     // Adds what comes up to the next `last` and that itself, and gives how much that is.
-    fn __read_up_to(self: &mut Self, last: i64, text: &mut string) -> result<u64, string> uses io;
+    fn __read_up_to(self: &mut Self, last: i64, text: &mut string) -> result<u64, IoError> uses io;
 }
 
 // What a `Cursor` can go through.
@@ -29,26 +29,26 @@ trait __Bytes {
 
 // What a type of the program says about itself.
 trait __OwnWrite {
-    fn write(self: &mut Self, data: &[u8]) -> result<u64, string> uses io;
+    fn write(self: &mut Self, data: &[u8]) -> result<u64, IoError> uses io;
 }
 
 trait __OwnRead {
-    fn read(self: &mut Self, into: &mut [u8]) -> result<u64, string> uses io;
+    fn read(self: &mut Self, into: &mut [u8]) -> result<u64, IoError> uses io;
 }
 
-fn __own__write_text<W: __OwnWrite>(to: &mut W, text: &string) -> result<unit, string> uses io {
+fn __own__write_text<W: __OwnWrite>(to: &mut W, text: &string) -> result<unit, IoError> uses io {
     let mut left = __as_bytes(text);
     while len(left) > 0 {
         let count = to.write(&left)?;
         if count == 0 {
-            return err("failed to write whole buffer");
+            return err(__io_message(ErrorKind::WriteZero, "failed to write whole buffer"));
         }
         left = left[to_i64(count)..];
     }
     ok()
 }
 
-fn __own__read<R: __OwnRead>(from: &mut R, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __own__read<R: __OwnRead>(from: &mut R, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     let mut into: vec<u8> = [0; count];
     let got = from.read(&mut into)?;
     for i in 0..to_i64(got) {
@@ -84,7 +84,7 @@ fn empty_input() -> Cursor<string> {
 }
 
 // Reads all of one and writes it to the other.
-fn copy_stream<R: io::Read, W: io::Write>(from: &mut R, to: &mut W) -> result<u64, string> uses io {
+fn copy_stream<R: io::Read, W: io::Write>(from: &mut R, to: &mut W) -> result<u64, IoError> uses io {
     let mut all = 0;
     loop {
         let mut part = "";
@@ -96,32 +96,32 @@ fn copy_stream<R: io::Read, W: io::Write>(from: &mut R, to: &mut W) -> result<u6
     }
 }
 
-fn read_stream<R: io::Read>(from: &mut R) -> result<string, string> uses io {
+fn read_stream<R: io::Read>(from: &mut R) -> result<string, IoError> uses io {
     let mut text = "";
     from.read_to_string(&mut text)?;
     ok(text)
 }
 
-fn __stdout__write(to: &mut Stdout, data: &[u8]) -> result<u64, string> uses io {
+fn __stdout__write(to: &mut Stdout, data: &[u8]) -> result<u64, IoError> uses io {
     Stdout::write_all(to, data)?;
     ok(len(data))
 }
 
-fn __stdout__write_text(to: &mut Stdout, text: &string) -> result<unit, string> uses io {
+fn __stdout__write_text(to: &mut Stdout, text: &string) -> result<unit, IoError> uses io {
     print_text(text);
     ok()
 }
 
-fn __stdout__flush(to: &mut Stdout) -> result<unit, string> uses io {
+fn __stdout__flush(to: &mut Stdout) -> result<unit, IoError> uses io {
     ok()
 }
 
-fn __stderr__write(to: &mut Stderr, data: &[u8]) -> result<u64, string> uses io {
+fn __stderr__write(to: &mut Stderr, data: &[u8]) -> result<u64, IoError> uses io {
     __write_error(__word(__text_of(data)));
     ok(len(data))
 }
 
-fn __stderr__write_text(to: &mut Stderr, text: &string) -> result<unit, string> uses io {
+fn __stderr__write_text(to: &mut Stderr, text: &string) -> result<unit, IoError> uses io {
     __write_error(__word(text));
     ok()
 }
@@ -132,23 +132,23 @@ fn eprint_text(text: &string) uses io {
     let _ = __stderr__write_text(&mut to, text);
 }
 
-fn __stderr__flush(to: &mut Stderr) -> result<unit, string> uses io {
+fn __stderr__flush(to: &mut Stderr) -> result<unit, IoError> uses io {
     ok()
 }
 
-fn __sink__write(to: &mut Sink, data: &[u8]) -> result<u64, string> uses io {
+fn __sink__write(to: &mut Sink, data: &[u8]) -> result<u64, IoError> uses io {
     ok(len(data))
 }
 
-fn __sink__write_text(to: &mut Sink, text: &string) -> result<unit, string> uses io {
+fn __sink__write_text(to: &mut Sink, text: &string) -> result<unit, IoError> uses io {
     ok()
 }
 
-fn __sink__flush(to: &mut Sink) -> result<unit, string> uses io {
+fn __sink__flush(to: &mut Sink) -> result<unit, IoError> uses io {
     ok()
 }
 
-fn __stdin__read(from: &mut Stdin, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __stdin__read(from: &mut Stdin, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     if __threads() {
         if __hold(448) {
             let got = __stdin__read(from, count, text);
@@ -167,7 +167,7 @@ fn __stdin__read(from: &mut Stdin, count: i64, text: &mut string) -> result<u64,
     ok(n)
 }
 
-fn __stdin__read_up_to(from: &mut Stdin, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __stdin__read_up_to(from: &mut Stdin, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     if __threads() {
         if __hold(448) {
             let got = __stdin__read_up_to(from, last, text);
@@ -200,24 +200,24 @@ fn __stdin__read_up_to(from: &mut Stdin, last: i64, text: &mut string) -> result
 
 // ---- files, pipes and connections ----------------------------------------------
 
-fn __file__write(to: &mut File, data: &[u8]) -> result<u64, string> uses io {
+fn __file__write(to: &mut File, data: &[u8]) -> result<u64, IoError> uses io {
     File::write_all(to, data)?;
     ok(len(data))
 }
 
-fn __file__write_text(to: &mut File, text: &string) -> result<unit, string> uses io {
+fn __file__write_text(to: &mut File, text: &string) -> result<unit, IoError> uses io {
     __file_put(to, __word(text) + 8, len(text))
 }
 
-fn __file__flush(to: &mut File) -> result<unit, string> uses io {
+fn __file__flush(to: &mut File) -> result<unit, IoError> uses io {
     let code = __file_flush(to);
     if code != 0 {
-        return err(format("cannot write to the file: {}", __error_text(code)));
+        return err(__io_error("cannot write to the file", code));
     }
     ok()
 }
 
-fn __file__read(from: &mut File, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __file__read(from: &mut File, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     if count > 0 && len(from.kept) == from.at {
         __file_fill(from)?;
     }
@@ -226,7 +226,7 @@ fn __file__read(from: &mut File, count: i64, text: &mut string) -> result<u64, s
     ok(n)
 }
 
-fn __file__read_up_to(from: &mut File, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __file__read_up_to(from: &mut File, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     let mut start = from.at;
     loop {
         let found = __byte_at(&from.kept, last, start);
@@ -256,16 +256,16 @@ fn __byte_at(text: &string, byte: i64, from: i64) -> i64 {
     -1
 }
 
-fn __child_stdin__write(to: &mut ChildStdin, data: &[u8]) -> result<u64, string> uses io {
+fn __child_stdin__write(to: &mut ChildStdin, data: &[u8]) -> result<u64, IoError> uses io {
     ChildStdin::write_all(to, data)?;
     ok(len(data))
 }
 
-fn __child_stdin__write_text(to: &mut ChildStdin, text: &string) -> result<unit, string> uses io {
+fn __child_stdin__write_text(to: &mut ChildStdin, text: &string) -> result<unit, IoError> uses io {
     __pipe_write(to, __word(text) + 8, len(text))
 }
 
-fn __child_stdin__flush(to: &mut ChildStdin) -> result<unit, string> uses io {
+fn __child_stdin__flush(to: &mut ChildStdin) -> result<unit, IoError> uses io {
     ok()
 }
 
@@ -299,35 +299,35 @@ fn __pipe_read_up_to(file: &mut i64, kept: &mut string, at: &mut i64, last: i64,
     count
 }
 
-fn __child_stdout__read(from: &mut ChildStdout, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __child_stdout__read(from: &mut ChildStdout, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     ok(__pipe_read(&mut from.file, &mut from.kept, &mut from.at, count, text))
 }
 
-fn __child_stdout__read_up_to(from: &mut ChildStdout, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __child_stdout__read_up_to(from: &mut ChildStdout, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     ok(__pipe_read_up_to(&mut from.file, &mut from.kept, &mut from.at, last, text))
 }
 
-fn __child_stderr__read(from: &mut ChildStderr, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __child_stderr__read(from: &mut ChildStderr, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     ok(__pipe_read(&mut from.file, &mut from.kept, &mut from.at, count, text))
 }
 
-fn __child_stderr__read_up_to(from: &mut ChildStderr, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __child_stderr__read_up_to(from: &mut ChildStderr, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     ok(__pipe_read_up_to(&mut from.file, &mut from.kept, &mut from.at, last, text))
 }
 
-fn __tcp_stream__write(to: &mut TcpStream, data: &[u8]) -> result<u64, string> uses io {
+fn __tcp_stream__write(to: &mut TcpStream, data: &[u8]) -> result<u64, IoError> uses io {
     TcpStream::write(to, data)
 }
 
-fn __tcp_stream__write_text(to: &mut TcpStream, text: &string) -> result<unit, string> uses io {
+fn __tcp_stream__write_text(to: &mut TcpStream, text: &string) -> result<unit, IoError> uses io {
     TcpStream::write_string(to, text)
 }
 
-fn __tcp_stream__flush(to: &mut TcpStream) -> result<unit, string> uses io {
+fn __tcp_stream__flush(to: &mut TcpStream) -> result<unit, IoError> uses io {
     ok()
 }
 
-fn __tcp_stream__read(from: &mut TcpStream, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __tcp_stream__read(from: &mut TcpStream, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     let mut into: vec<u8> = [0; min(count, 65536)];
     let got = TcpStream::read(from, &mut into)?;
     for i in 0..to_i64(got) {
@@ -336,7 +336,7 @@ fn __tcp_stream__read(from: &mut TcpStream, count: i64, text: &mut string) -> re
     ok(got)
 }
 
-fn __tcp_stream__read_up_to(from: &mut TcpStream, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __tcp_stream__read_up_to(from: &mut TcpStream, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     if last == '\n' {
         let line = __next_bytes_line(from)?;
         text += line;
@@ -356,14 +356,14 @@ fn __tcp_stream__read_up_to(from: &mut TcpStream, last: i64, text: &mut string) 
 
 // ---- bytes in memory -----------------------------------------------------------
 
-fn __bytes__write(to: &mut vec<u8>, data: &[u8]) -> result<u64, string> uses io {
+fn __bytes__write(to: &mut vec<u8>, data: &[u8]) -> result<u64, IoError> uses io {
     for b in data {
         to.push(b);
     }
     ok(len(data))
 }
 
-fn __bytes__write_text(to: &mut vec<u8>, text: &string) -> result<unit, string> uses io {
+fn __bytes__write_text(to: &mut vec<u8>, text: &string) -> result<unit, IoError> uses io {
     let base = __word(text) + 8;
     for i in 0..len(text) {
         to.push(to_u8(__peek8(base + i)));
@@ -371,7 +371,7 @@ fn __bytes__write_text(to: &mut vec<u8>, text: &string) -> result<unit, string> 
     ok()
 }
 
-fn __bytes__flush(to: &mut vec<u8>) -> result<unit, string> uses io {
+fn __bytes__flush(to: &mut vec<u8>) -> result<unit, IoError> uses io {
     ok()
 }
 
@@ -412,14 +412,14 @@ struct Cursor<T> {
     at: i64,
 }
 
-fn __cursor__read<T: __Bytes>(from: &mut Cursor<T>, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __cursor__read<T: __Bytes>(from: &mut Cursor<T>, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     let n = max(0, min(count, from.inner.__count() - from.at));
     from.inner.__hand_on(from.at, n, text);
     from.at += n;
     ok(n)
 }
 
-fn __cursor__read_up_to<T: __Bytes>(from: &mut Cursor<T>, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __cursor__read_up_to<T: __Bytes>(from: &mut Cursor<T>, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     let found = from.inner.__find_byte(last, from.at);
     let end = if found < 0 { from.inner.__count() } else { found + 1 };
     let n = max(0, end - from.at);
@@ -429,7 +429,7 @@ fn __cursor__read_up_to<T: __Bytes>(from: &mut Cursor<T>, last: i64, text: &mut 
 }
 
 // What is written takes the place of what lies there.
-fn __cursor__write(to: &mut Cursor<vec<u8>>, data: &[u8]) -> result<u64, string> uses io {
+fn __cursor__write(to: &mut Cursor<vec<u8>>, data: &[u8]) -> result<u64, IoError> uses io {
     for b in data {
         while to.at > len(to.inner) {
             to.inner.push(0);
@@ -440,12 +440,12 @@ fn __cursor__write(to: &mut Cursor<vec<u8>>, data: &[u8]) -> result<u64, string>
     ok(len(data))
 }
 
-fn __cursor__write_text(to: &mut Cursor<vec<u8>>, text: &string) -> result<unit, string> uses io {
+fn __cursor__write_text(to: &mut Cursor<vec<u8>>, text: &string) -> result<unit, IoError> uses io {
     __cursor__write(to, &__as_bytes(text))?;
     ok()
 }
 
-fn __cursor__flush(to: &mut Cursor<vec<u8>>) -> result<unit, string> uses io {
+fn __cursor__flush(to: &mut Cursor<vec<u8>>) -> result<unit, IoError> uses io {
     ok()
 }
 
@@ -458,7 +458,7 @@ struct ReadAhead<R> {
     at: i64,
 }
 
-fn __read_ahead__read<R: io::Read>(from: &mut ReadAhead<R>, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __read_ahead__read<R: io::Read>(from: &mut ReadAhead<R>, count: i64, text: &mut string) -> result<u64, IoError> uses io {
     if count > 0 && len(from.kept) == from.at {
         __compact(&mut from.kept, &mut from.at);
         from.inner.__read(8192, &mut from.kept)?;
@@ -468,7 +468,7 @@ fn __read_ahead__read<R: io::Read>(from: &mut ReadAhead<R>, count: i64, text: &m
     ok(n)
 }
 
-fn __read_ahead__read_up_to<R: io::Read>(from: &mut ReadAhead<R>, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __read_ahead__read_up_to<R: io::Read>(from: &mut ReadAhead<R>, last: i64, text: &mut string) -> result<u64, IoError> uses io {
     let mut start = from.at;
     loop {
         let found = __byte_at(&from.kept, last, start);

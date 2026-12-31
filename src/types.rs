@@ -136,6 +136,7 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "BTreeSet",
     "iter",
     "error",
+    IO_ERROR_NAME,
     "ParseIntError",
     "ParseFloatError",
     "ParseCharError",
@@ -162,6 +163,26 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
 
 /// An error of any kind, `Box<dyn Error>` in Rust: what it says and how `{:?}` writes it.
 pub(crate) const ERROR: Ty = Ty::Named("error", &[]);
+
+/// What goes wrong with files, connections and other programs, `io::Error`, and its kind.
+pub(crate) const IO_ERROR_NAME: &str = "std::IoError";
+pub(crate) const IO_ERROR: Ty = Ty::Named(IO_ERROR_NAME, &[]);
+pub(crate) const ERROR_KIND: Ty = Ty::Named("std::ErrorKind", &[]);
+
+/// What `write!` to a text gives if it goes wrong, `fmt::Error`.
+const FMT_ERROR_NAME: &str = "std::FmtError";
+
+/// The function that makes a text of an error of the library where `?` leaves a function whose
+/// errors are texts. Rust has none, so nothing it does is done in another way.
+pub(crate) fn as_text(error: Ty) -> Option<&'static str> {
+    match error {
+        IO_ERROR => Some("std::IoError::told"),
+        Ty::Named(FMT_ERROR_NAME, _) => Some("std::FmtError::to_string"),
+        Ty::Named("std::VarError", _) => Some("std::VarError::to_string"),
+        Ty::Named("std::SystemTimeError", _) => Some("std::SystemTimeError::to_string"),
+        _ => None,
+    }
+}
 
 /// Whether it is one of the errors the library has, which have a text for `{}`.
 pub(crate) fn is_error(name: &str) -> bool {
@@ -223,7 +244,7 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 42] = [
+const GUARDED: [(&str, &[&str]); 47] = [
     ("std::Component", &["Component", "path::Component"]),
     ("std::Ipv4Addr", &["Ipv4Addr", "net::Ipv4Addr"]),
     (
@@ -244,6 +265,14 @@ const GUARDED: [(&str, &[&str]); 42] = [
     ),
     ("std::Bound", &["Bound", "ops::Bound", "collections::Bound"]),
     (PHANTOM, &["PhantomData", "marker::PhantomData"]),
+    (FMT_ERROR_NAME, &["FmtError", "fmt::Error"]),
+    ("std::VarError", &["VarError", "env::VarError"]),
+    (
+        "std::SystemTimeError",
+        &["SystemTimeError", "time::SystemTimeError"],
+    ),
+    (IO_ERROR_NAME, &["IoError", "io::Error"]),
+    ("std::ErrorKind", &["ErrorKind", "io::ErrorKind"]),
     ("std::Arguments", &["Arguments", "fmt::Arguments"]),
     ("std::DebugParts", &["DebugParts"]),
     ("std::Utf8Error", &["Utf8Error", "str::Utf8Error"]),
@@ -585,6 +614,9 @@ impl Ty {
             Ty::Arr(e, n) => format!("[{}; {n}]", e.name()),
             Ty::Slice(e, true) => format!("&mut [{}]", e.name()),
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
+            // As a program writes it, which may have an `IoError` of its own.
+            IO_ERROR => "io::Error".to_string(),
+            Ty::Named(FMT_ERROR_NAME, _) => "fmt::Error".to_string(),
             Ty::Named(name, []) => name.to_string(),
             Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
             // `V::Out`

@@ -1,0 +1,5 @@
+{"a": 1, "bb": 5}
+Err(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" })
+Err(Custom { kind: InvalidData, error: FromUtf8Error { bytes: [255], error: Utf8Error { valid_up_to: 0, error_len: Some(1) } } })
+Err(Custom { kind: InvalidData, error: "key of 200 bytes" })
+["x", "y"]
