@@ -1,0 +1,8 @@
+near: left * 0.1 ~ 0.2
+near: 1.0 / 3.0 ~ 0.33
+far: 2 3
+one:    14
+two:    3
+17
+2 and "x"
+[("high", 40), ("mid", 7), ("low", 1)]

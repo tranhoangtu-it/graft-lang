@@ -27,6 +27,7 @@ pub mod lexer;
 pub mod link;
 pub mod lower;
 pub mod lsp;
+pub mod macros;
 pub mod mcp;
 mod names;
 pub mod optimize;

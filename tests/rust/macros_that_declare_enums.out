@@ -1,0 +1,6 @@
+red Red -> green
+green Green -> blue
+blue Blue -> red
+Some(Green) None
+true false
+true

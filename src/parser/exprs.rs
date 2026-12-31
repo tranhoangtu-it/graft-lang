@@ -1259,7 +1259,7 @@ impl Parser {
                     "unreachable" | "todo" | "unimplemented" => "write `panic(\"..\")`",
                     _ => "write the function call without the `!`",
                 };
-                self.err("E0002", format!("there are no macros; {instead}"))
+                self.err("E0002", format!("`{name}!` is not known; {instead}"))
             }
             // In a header `name {` starts the block, unless a field follows.
             T::LBrace if !self.header || self.field_follows() => {

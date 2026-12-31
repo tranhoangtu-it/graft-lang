@@ -50,7 +50,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{members, type_params, Kind, Node, Span};
 use crate::defs;
-use crate::diag::{line_col, Diagnostic, Fix, Pos};
+use crate::diag::{Diagnostic, Fix, Pos};
 use crate::hash::to_hex;
 use crate::layout::Layouts;
 use crate::names;
@@ -281,12 +281,13 @@ fn make_diag(
     fix: Option<Fix>,
 ) -> Diagnostic {
     let file = &project.files[span.file as usize];
+    let (start, end, message) = file.place(span.start, span.end, msg);
     Diagnostic {
         code: code.to_string(),
-        message: msg,
+        message,
         file: file.path.clone(),
-        start: line_col(&file.text, span.start as usize),
-        end: line_col(&file.text, span.end as usize),
+        start,
+        end,
         node: path,
         fix,
     }

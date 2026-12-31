@@ -1,0 +1,17 @@
+count count + 1
+count = 3
+count * 2 + 1 = 7
+v.len() = 2
+&v[0..1] = [1]
+(1, "a") = (1, "a")
+a-b-3-c-1.5-true-
+[WARN] disk 93% full, 3
+[INFO] plain
+Err("bad x at 3")
+Err("nothing")
+just text
+1    2
+a + b, c { d }
+x1	y
+20
+tail

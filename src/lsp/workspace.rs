@@ -11,8 +11,9 @@ use crate::ast::Node;
 use crate::check::{self, Signatures};
 use crate::diag::Diagnostic;
 use crate::lexer::SyntaxError;
+use crate::macros;
 use crate::package::MANIFEST;
-use crate::parser::{parse_one_of, Beside};
+use crate::parser::{parse_among, Beside};
 use crate::project::{self, module_of_path, Project, SourceFile};
 
 use super::index::Index;
@@ -138,6 +139,7 @@ impl Proj {
                 text: texts.get(&k).unwrap_or(&file.text).clone(),
                 module: file.module.clone(),
                 shown: file.shown.clone(),
+                written: None,
             });
         }
         copy.analyze();
@@ -149,17 +151,32 @@ impl Proj {
         if !self.stale {
             return;
         }
+        // A macro of one file can be called in all others, so a change of it changes them.
+        let texts = self.code.files.iter().map(|f| f.text.as_str());
+        let with_macros: Vec<(usize, &str)> = match self.units.len() {
+            1 => Vec::new(),
+            _ => texts
+                .enumerate()
+                .filter(|(_, t)| macros::has_some(t))
+                .collect(),
+        };
         let mut start = 0;
         let beside = project::beside_of(&self.code.files);
         // What one file says can change how the others are read.
         let is_other = beside != self.beside;
         self.beside = beside;
+        let mut calls = Vec::new();
         for (k, (unit, file)) in self.units.iter_mut().zip(&self.code.files).enumerate() {
-            if unit.changed || is_other {
+            if unit.changed || is_other || !with_macros.is_empty() {
                 let (module, beside) = (&file.module, &self.beside);
+                let others = with_macros.iter().filter(|(of, _)| *of != k);
+                let others: Vec<&str> = others.map(|(_, text)| *text).collect();
                 let (items, end_comments, errors) =
-                    match parse_one_of(&file.text, k as u32, module, beside) {
-                        Ok(p) => (p.items, p.end_comments, Vec::new()),
+                    match parse_among(&file.text, k as u32, module, beside, &others) {
+                        Ok(p) => {
+                            calls.push((k, p.written));
+                            (p.items, p.end_comments, Vec::new())
+                        }
                         Err(errors) => (
                             parse_around_errors(&file.text, k as u32, module, beside, &errors),
                             Vec::new(),
@@ -175,6 +192,9 @@ impl Proj {
                 unit.changed = false;
             }
             start += unit.count;
+        }
+        for (k, written) in calls {
+            self.code.files[k].written = written;
         }
         // The check notes types and targets in the tree, which everything else reads.
         self.sigs = check::signatures_of(&self.code);
@@ -511,6 +531,7 @@ impl Workspace {
                 text,
                 module: source.module,
                 shown: source.shown,
+                written: None,
             });
         }
         proj

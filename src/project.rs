@@ -13,6 +13,7 @@ use crate::ast::Node;
 use crate::defs::LIBRARY;
 use crate::diag::{line_col, Diagnostic};
 use crate::lexer::{is_name, SyntaxError};
+use crate::macros::{self, Written};
 use crate::package::{self, Mode};
 use crate::parser::{parse_one_of, Beside, ParsedFile};
 
@@ -24,6 +25,8 @@ pub struct SourceFile {
     /// For a file of a package, the name runtime errors show it by, as `lib/lib.gft`;
     /// empty for a file of the project itself. Only these are written to.
     pub shown: String,
+    /// The way back to the file, if the text is one in which its macros are written out.
+    pub written: Option<Box<Written>>,
 }
 
 impl SourceFile {
@@ -34,6 +37,7 @@ impl SourceFile {
             text: text.into(),
             module: String::new(),
             shown: String::new(),
+            written: None,
         }
     }
 
@@ -338,7 +342,15 @@ pub fn syntax_diag(file: &str, text: &str, e: &SyntaxError) -> Diagnostic {
 }
 
 pub fn syntax_diags(file: &SourceFile, errors: &[SyntaxError]) -> Vec<Diagnostic> {
-    let diag = |e| syntax_diag(&file.path, &file.text, e);
+    let diag = |e: &SyntaxError| {
+        let (start, end, message) = file.place(e.start, e.end, e.msg.clone());
+        Diagnostic {
+            message,
+            start,
+            end,
+            ..syntax_diag(&file.path, "", e)
+        }
+    };
     errors.iter().map(diag).collect()
 }
 
@@ -452,8 +464,10 @@ fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
             path: f.path.display().to_string(),
             module: f.module,
             shown: f.shown,
+            written: None,
         });
     }
+    let wrong = macros::write_out(&mut files);
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();
     let beside = beside_of(&files);
     let parse =
@@ -463,7 +477,28 @@ fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
         true => indexed.iter().map(parse).collect(),
         false => crate::par::par_map(&indexed, parse),
     };
+    let parsed = with_macros(&files, parsed, wrong);
     Ok(Loaded { files, parsed })
+}
+
+/// The files as they were parsed, with what is wrong with their macros instead where something
+/// is, and with the lines of the files where these were written out.
+pub(crate) fn with_macros(
+    files: &[SourceFile],
+    parsed: Vec<Result<ParsedFile, Vec<SyntaxError>>>,
+    wrong: Vec<Option<SyntaxError>>,
+) -> Vec<Result<ParsedFile, Vec<SyntaxError>>> {
+    let all = files.iter().zip(parsed).zip(wrong);
+    all.map(|((file, parsed), wrong)| {
+        if let Some(e) = wrong {
+            return Err(vec![e]);
+        }
+        if let (Some(map), Ok(parsed)) = (&file.written, &parsed) {
+            map.number_lines(&parsed.items);
+        }
+        parsed
+    })
+    .collect()
 }
 
 /// Reads and parses a project. Syntax errors come back as diagnostics (files

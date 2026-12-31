@@ -80,6 +80,7 @@ impl Parser {
             let msg = "two threads could change a `static mut` at once; write `static NAME: Mutex<T> = Mutex::new(..);`, or an atomic number, which change without `mut`";
             return self.err("E0002", msg.to_string());
         }
+        // One of a type is `Name::X` in the canonical text, as with `const`.
         let (name, _, _) = self.function_name()?;
         let generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         self.expect(T::Colon)?;

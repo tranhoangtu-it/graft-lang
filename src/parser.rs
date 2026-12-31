@@ -94,6 +94,8 @@ pub struct ParsedFile {
     pub items: Vec<Node>,
     /// Comments after the last item.
     pub end_comments: Vec<String>,
+    /// Which parts of the text are calls of macros, if it was one with macros that was parsed.
+    pub(crate) written: Option<Box<crate::macros::Written>>,
 }
 
 /// What the declarations of a file say about how the rest of it is read. Text that is read
@@ -341,7 +343,48 @@ pub(crate) fn parse_one_of(
     parse_with(src, file, module, beside.clone(), false)
 }
 
+/// The same for one of several files, some of which have macros: the texts of `others`.
+pub(crate) fn parse_among(
+    src: &str,
+    file: u32,
+    module: &str,
+    beside: &Beside,
+    others: &[&str],
+) -> Result<ParsedFile, Vec<SyntaxError>> {
+    parse_with_macros(src, file, module, beside.clone(), others, false)
+}
+
 fn parse_with(
+    src: &str,
+    file: u32,
+    module: &str,
+    beside: Beside,
+    is_alone: bool,
+) -> Result<ParsedFile, Vec<SyntaxError>> {
+    parse_with_macros(src, file, module, beside, &[], is_alone)
+}
+
+fn parse_with_macros(
+    src: &str,
+    file: u32,
+    module: &str,
+    beside: Beside,
+    others: &[&str],
+    is_alone: bool,
+) -> Result<ParsedFile, Vec<SyntaxError>> {
+    if !beside.library {
+        if let Some(alone) = crate::macros::alone(src, others).map_err(|e| vec![e])? {
+            let mut parsed = parse_written(&alone.text, file, module, beside, is_alone)
+                .map_err(|all| all.into_iter().map(|e| alone.error(e)).collect::<Vec<_>>())?;
+            parsed.written = Some(alone.take_back(&mut parsed.items));
+            return Ok(parsed);
+        }
+    }
+    parse_written(src, file, module, beside, is_alone)
+}
+
+/// Parses a text in which no macro of the program is left.
+fn parse_written(
     src: &str,
     file: u32,
     module: &str,
@@ -432,7 +475,7 @@ fn parse_with(
             plain_copies: true,
             ..around
         };
-        return parse_with(src, file, module, beside, is_alone);
+        return parse_written(src, file, module, beside, is_alone);
     }
     same_type::one_for_texts(&mut items);
     if module.is_empty() {
@@ -447,6 +490,7 @@ fn parse_with(
     Ok(ParsedFile {
         items,
         end_comments,
+        written: None,
     })
 }
 
