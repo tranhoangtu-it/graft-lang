@@ -720,6 +720,7 @@ impl Parser {
             }
         }
         self.is_rust = self.beside.copies && super::own_functions::is_rust(&self.toks);
+        self.several = self.beside.several.iter().cloned().collect();
         self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
@@ -745,7 +746,8 @@ impl Parser {
                 let functions = given.asks.iter();
                 functions.for_each(|a| self.beside.asks_for(&a.name));
             }
-            self.several = super::several::look(&self.toks, &self.traits);
+            self.several
+                .extend(super::several::look(&self.toks, &self.traits));
             let named = self.several.iter().map(|(_, name)| name.clone());
             self.beside.by_trait.extend(named);
         }

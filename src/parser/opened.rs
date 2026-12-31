@@ -84,13 +84,40 @@ impl Parser {
                 T::Comma if open > 0 => {}
                 // `Name::MAX`
                 T::Ident(w) if w.contains("::") || w == "None" => return true,
-                T::Ident(w) if open > 0 && w == "none" => return true,
+                // Where the pattern has to fit, it can only be a variable.
+                T::Ident(w) if open > 0 && w == "none" && self.has_else_ahead() => return true,
                 T::Mut | T::Amp | T::AndAnd | T::Ident(_) => {}
                 T::Assign | T::Colon | T::Semi | T::Comma | T::Pipe | T::In => return false,
                 T::RParen | T::Eof => return false,
                 _ => return true,
             }
             after_name = matches!(t, T::Ident(w) if w != "ref");
+        }
+        false
+    }
+
+    /// Whether the statement that begins here ends in an `else` of its own: `let a = b else { .. };`
+    fn has_else_ahead(&self) -> bool {
+        let mut open = 0;
+        let mut is_value = false;
+        for (i, t) in self.toks[self.pos..].iter().enumerate() {
+            match &t.t {
+                T::LParen | T::LBracket | T::LBrace => open += 1,
+                T::RParen | T::RBracket | T::RBrace => open -= 1,
+                T::Assign if open == 0 && !is_value => {
+                    is_value = true;
+                    // `let a = if c { x } else { y };`
+                    if matches!(self.toks.get(self.pos + i + 1).map(|t| &t.t), Some(T::If)) {
+                        return false;
+                    }
+                }
+                T::Else if open == 0 => return is_value,
+                T::Semi | T::Eof if open == 0 => return false,
+                _ => {}
+            }
+            if open < 0 {
+                return false;
+            }
         }
         false
     }

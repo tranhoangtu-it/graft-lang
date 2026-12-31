@@ -148,11 +148,21 @@ pub struct Beside {
     /// The constants whose value a function works out, and those of them that a type with type
     /// parameters has one of for each of its types, see `own_constants.rs`.
     pub statics: Vec<String>,
+    /// The types that have a function or a constant more than once, each with its name, see
+    /// `several.rs`.
+    pub several: Vec<(String, String)>,
     pub typed_statics: Vec<String>,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
-const LIKE_RUST: [&str; 11] = [
+const LIKE_RUST: [&str; 18] = [
+    "Arc",
+    "Cell",
+    "Mutex",
+    "Rc",
+    "RefCell",
+    "RwLock",
+    "Weak",
     "Entry",
     "OccupiedEntry",
     "VacantEntry",
@@ -200,6 +210,11 @@ impl Beside {
 
     pub(crate) fn add(&mut self, item: &Node) {
         let own = crate::defs::last_part(&item.val);
+        self.several.extend(several::of_item(&item.val));
+        if item.val.contains(" as ") && !self.by_trait.iter().any(|f| f == own) {
+            self.by_trait.push(own.to_string());
+            self.by_trait.sort();
+        }
         self.stars = self.stars || handles::has_star(item);
         self.maps = self.maps || maps::has_map(item);
         match item.kind {
@@ -211,10 +226,6 @@ impl Beside {
             }
             Kind::Fn => {
                 self.next |= own == "next";
-                if item.val.contains(" as ") && !self.by_trait.iter().any(|f| f == own) {
-                    self.by_trait.push(own.to_string());
-                    self.by_trait.sort();
-                }
                 if !crate::ast::type_params(item).is_empty() {
                     self.typed.push(own.to_string());
                 }

@@ -71,7 +71,8 @@ impl<'n> Walk<'_, '_> {
                 true => given(),
                 false => {
                     let lent = self.checker.program.lent(self.checker.sigs);
-                    lent.hands_on(last_part(full)).then(|| last_part(full))
+                    let is_copy = lent.hands_on(last_part(full)) && !self.gives_clone(full);
+                    is_copy.then(|| last_part(full))
                 }
             };
         }
@@ -103,6 +104,33 @@ impl<'n> Walk<'_, '_> {
         let gives_place = gives_place || sig.ret.any(&mut |t| matches!(t, Ty::Ref(..)));
         let is_kept = is_lent && !gives_place && lies_somewhere(of);
         is_kept.then(|| last_part(full))
+    }
+
+    /// Whether a function of the program makes another owner of what it returns, as with
+    /// `Some(shape.clone())`, in every place where it gives something.
+    fn gives_clone(&self, full: &str) -> bool {
+        fn is_one(n: &Node) -> bool {
+            match n.kind {
+                Kind::Call if last_part(&n.val).trim_start_matches('.') == "clone" => true,
+                Kind::Call if matches!(&*n.val, "some" | "ok") => {
+                    n.kids.first().is_some_and(is_one)
+                }
+                Kind::Var => n.val == "none",
+                Kind::Block | Kind::Arm => n.kids.last().is_some_and(is_one),
+                Kind::If | Kind::Match => n.kids[1..].iter().all(is_one),
+                Kind::Return => n.kids.first().is_none_or(is_one),
+                _ => false,
+            }
+        }
+        fn returns(n: &Node) -> bool {
+            let is_right = n.kind != Kind::Return || is_one(n);
+            is_right && (n.kind == Kind::Lambda || n.kids.iter().all(returns))
+        }
+        let items = self.checker.program.items.iter();
+        let mut own = items.filter(|f| f.kind == Kind::Fn && f.val == full);
+        own.next()
+            .and_then(|f| f.kids.get(3))
+            .is_some_and(|body| is_one(body) && returns(body))
     }
 
     /// The first question for the owners of a copy.

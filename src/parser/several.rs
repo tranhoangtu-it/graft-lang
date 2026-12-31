@@ -15,6 +15,13 @@ pub(super) fn for_trait(owner: &str, of: &str, own: &str) -> String {
     format!("<{inner} as {of}>::{own}")
 }
 
+/// The type and the name of `<shapes::Square as Named>::name`.
+pub(super) fn of_item(full: &str) -> Option<(String, String)> {
+    let (owner, own) = full.rsplit_once(">::")?;
+    let (of, _) = owner[owner.rfind('<')? + 1..].split_once(" as ")?;
+    Some((last_part(of).to_string(), own.to_string()))
+}
+
 /// The first name of a type, as in `&mut shapes::Square<T>`.
 fn type_name(toks: &[Token]) -> Option<&str> {
     toks.iter().find_map(|t| match &t.t {
