@@ -181,6 +181,7 @@ impl<'s> Checker<'s> {
         }
         cx.note(n, looked.ty);
         if let (Ty::Ref(inner, mutable), None) = (cx.resolve(looked.ty), &looked.spot) {
+            let mutable = mutable && !self.is_lead(n);
             return Some(Self::as_place(*inner, mutable, since, cx));
         }
         if let Some((var, path)) = looked.var_and_path() {
@@ -583,6 +584,10 @@ impl<'s> Checker<'s> {
                 Ty::Named(name, _) => self.sigs.type_def(name).filter(|d| !d.is_enum),
                 _ => None,
             };
+            let has_it = def.is_some_and(|d| d.position(field).is_some());
+            if !has_it && self.led_field(n, ty, i, cx) {
+                return None;
+            }
             let (Some(def), Ty::Named(name, args)) = (def, ty) else {
                 self.no_fields(n, &prefix, ty, field, cx);
                 return None;
@@ -683,6 +688,7 @@ impl<'s> Checker<'s> {
             return match (container, container.element()) {
                 (Ty::String, _) => Some(Looked::made(Ty::String)),
                 (_, Some(e)) => Some(Looked::made(Ty::Vec(e.leak()))),
+                _ if self.led_element(n, container, cx) => None,
                 _ => {
                     let msg = format!("there is no part of a `{}`", container.name());
                     self.error(cx, "E0407", n, msg, None);
@@ -723,6 +729,9 @@ impl<'s> Checker<'s> {
             _ => match container.element() {
                 Some(e) => Some(element(base, e)),
                 None => {
+                    if self.led_element(n, container, cx) {
+                        return None;
+                    }
                     let msg = format!("cannot index a value of type `{}`", container.name());
                     self.error(cx, "E0407", n, msg, None);
                     None
@@ -807,6 +816,8 @@ impl<'s> Checker<'s> {
         let name = spot.var.map_or("", |v| cx.vars[v].name);
         match spot.writable {
             Writable::Yes => true,
+            // What `deref` gives is only looked at by whoever calls it.
+            Writable::Shared if Self::is_in_lead(cx) => true,
             Writable::Fixed => {
                 let from = |v: usize| cx.vars[v].lender.or_else(|| cx.taken_from(v));
                 if let Some(lender) = spot.var.and_then(from) {

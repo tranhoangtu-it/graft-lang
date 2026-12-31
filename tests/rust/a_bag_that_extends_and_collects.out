@@ -1,0 +1,15 @@
+Bag { items: {"a": 2, "b": 1, "c": 1}, total: 4 }
+a 2
+b 1
+c 2
+d 1
+x 1
+y 1
+Bag { items: {"q": 1}, total: 1 }
+1
+a2
+b1
+c2
+d1
+x1
+y1

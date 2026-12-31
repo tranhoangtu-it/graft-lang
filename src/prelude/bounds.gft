@@ -1,0 +1,21 @@
+// The ends of a range that a function takes any kind of: `impl RangeBounds<usize>`.
+enum Bound<T> {
+    Included(T),
+    Excluded(T),
+    Unbounded,
+}
+
+// `range.contains(&x)` for such a range.
+fn in_bounds<T>(range: &(Bound<T>, Bound<T>), x: &T) -> bool {
+    let from = match &range.0 {
+        Bound::Included(a) => __order(a, x) <= 0,
+        Bound::Excluded(a) => __order(a, x) < 0,
+        Bound::Unbounded => true,
+    };
+    let to = match &range.1 {
+        Bound::Included(b) => __order(x, b) <= 0,
+        Bound::Excluded(b) => __order(x, b) < 0,
+        Bound::Unbounded => true,
+    };
+    from && to
+}

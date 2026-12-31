@@ -301,6 +301,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
             [],
         ) => Ty::named(crate::defs::last_part(name)),
         ("HashMap", [_, _]) => Ty::with_args("map", args),
+        ("DefaultHasher", []) => Ty::named("DefaultHasher"),
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
         ("BTreeSet", [_]) => Ty::with_args("BTreeSet", args),
@@ -384,7 +385,12 @@ pub(super) fn variable(name: &str) -> Option<Node> {
     let named = |name: &str| Some(Node::new(Kind::Var, name, vec![]));
     let number = |digits: &str| Some(Node::new(Kind::Int, digits, vec![]));
     let name = short(name);
+    let name = name
+        .strip_prefix("cmp::")
+        .filter(|n| n.starts_with("Ordering::"))
+        .unwrap_or(name);
     match name.strip_prefix("Option::").unwrap_or(name) {
+        "Ordering::Less" | "Ordering::Equal" | "Ordering::Greater" => named(name),
         "None" => named("none"),
         "PhantomData" | "marker::PhantomData" => named("PhantomData::PhantomData"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
@@ -672,6 +678,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("io", "empty", 0) => "empty_input",
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
         (_, "fmt", 2) if owner.ends_with("Debug") => return Ok(debug_of(args)),
+        (_, "fmt", 2) if format_of(owner).is_some() => {
+            return Ok(handed_on(format_of(owner).unwrap_or_default(), args));
+        }
         ("io", "read_to_string", 1) if names_stdin(&args[0]) => {
             return Ok(call("ok", vec![call("read_input", vec![])]))
         }
@@ -1398,6 +1407,7 @@ pub(super) fn writes(n: &Node) -> bool {
         ".write_shown",
         ".write_debug",
         ".pad_text",
+        ".pad_integral",
         ".flush",
     ];
     let ends_so = |block: &Node| block.kids.last().is_some_and(writes);
@@ -1410,7 +1420,22 @@ pub(super) fn writes(n: &Node) -> bool {
     if n.kind == Kind::Call && is_added {
         return true;
     }
-    n.kind == Kind::Call && known.contains(&n.val.as_str())
+    n.kind == Kind::Call
+        && (known.contains(&n.val.as_str()) || n.val.starts_with(".write_as_") && n.kids.len() == 2)
+}
+
+/// What `fmt::LowerHex::fmt(&value, f)` is called here.
+fn format_of(owner: &str) -> Option<&'static str> {
+    let of = crate::defs::last_part(owner);
+    let known = crate::defs::FORMATS.iter().find(|(name, ..)| *name == of);
+    known.map(|(_, _, hand)| *hand)
+}
+
+/// `value.fmt(f)` for `LowerHex` and the like, by the function `name`.
+pub(super) fn handed_on(name: &str, mut args: Vec<Node>) -> Node {
+    let value = looked_at(args.remove(0));
+    args.push(value);
+    call(name, args)
 }
 
 /// `value.fmt(f)` for `Debug`.
@@ -1872,7 +1897,7 @@ impl Parser {
     }
 
     /// `Name<T> = type;`
-    fn alias(&mut self) -> R<(String, Vec<String>, Ty)> {
+    pub(super) fn alias(&mut self) -> R<(String, Vec<String>, Ty)> {
         let (name, _, _) = self.ident("a type name")?;
         let mut params = Vec::new();
         if self.eat(&T::Lt)? {

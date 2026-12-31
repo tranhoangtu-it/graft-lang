@@ -7,7 +7,6 @@ use crate::template;
 use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
-use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
@@ -133,7 +132,7 @@ impl Parser {
             }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
-            let [left, right] = [lhs, rhs].map(|side| unstarred(habits::looked_at(side)));
+            let [left, right] = [lhs, rhs].map(|side| self.unstarred(habits::looked_at(side)));
             let sides = habits::sides(op, left, right);
             lhs = Node::new(Kind::Binary, op, sides).at(span);
             if lhs.height > MAX_HEIGHT {
@@ -286,7 +285,7 @@ impl Parser {
                 && matches!(self.peek2(), T::Ident(w) if w == "clone");
             let is_place = matches!(self.peek(), T::Dot | T::LBracket);
             if is_place && !is_copy && !self.star_counts(&n) {
-                n = unstarred(n);
+                n = self.unstarred(n);
             }
             n = match self.peek() {
                 T::LBracket if *self.peek2() == T::DotDot && self.is_all() => {
@@ -544,6 +543,15 @@ impl Parser {
             }
         }
         Self::without_orders(&mut kids);
+        self.bounds_for(name, &mut kids);
+        if self.beside.leads && name == "drain" {
+            Self::all_of_lead(&mut kids);
+        }
+        let kids = match self.of_hasher_or_range(name, kids) {
+            Ok(done) => return Ok(done.at(self.span(start, end))),
+            Err(kids) => kids,
+        };
+        let mut kids = kids;
         self.one_after_the_other(name, &mut kids);
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);
@@ -568,7 +576,13 @@ impl Parser {
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         // What `FromIterator` says about a type of the program.
         let made_as = match types {
-            [Ty::Named(own, _)] if name == "collect" && self.fields.contains_key(*own) => Some(own),
+            [Ty::Named(own, _)] if name == "collect" && self.declares(own) => {
+                Some(format!("{own}::from_iter"))
+            }
+            // And what `Sum` does.
+            [Ty::Named(own, _)] if matches!(name, "sum" | "product") && self.declares(own) => {
+                Some(format!("{own}::{name}"))
+            }
             _ => None,
         };
         // `node.next.as_ref().unwrap()` leaves the value where it is.
@@ -616,13 +630,13 @@ impl Parser {
             _ => kids,
         };
         let mut n = match name {
-            _ if made_as.is_some() => {
-                let function = made_as.map(|own| format!("{own}::from_iter"));
-                Node::new(Kind::Call, function.unwrap_or_default(), kids)
-            }
+            _ if made_as.is_some() => Node::new(Kind::Call, made_as.unwrap_or_default(), kids),
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             "fmt" if self.shows_debug && kids.len() == 2 => habits::debug_of(kids),
+            "fmt" if self.shows_as.is_some() && kids.len() == 2 => {
+                habits::handed_on(self.shows_as.map_or("", |(_, hand)| hand), kids)
+            }
             // That of a `Formatter`, unless the program has one.
             "pad" if is_own(name) => Node::new(Kind::Call, ".pad", kids),
             // `shared.as_ref().clone()` is a copy of the value and no other owner of it.
@@ -1073,6 +1087,8 @@ impl Parser {
                     types = args.to_vec();
                 } else if ty.is_scalar() {
                     name = format!("{}::{last}", ty.name());
+                } else if ty == Ty::String {
+                    name = format!("String::{last}");
                 }
             }
         }
@@ -1117,8 +1133,13 @@ impl Parser {
                 return Ok(Node::new(Kind::Var, constant, vec![]).at(self.span(s, e)));
             }
             let of_handle = self.shared_path(&name);
-            if let Some(function) =
-                of_handle.or_else(|| habits::function_path(&name, &types, self.asks_for_kinds))
+            let of_program = self
+                .made_by_program(&name)
+                .map(|own| habits::function_of(&["x"], |args| Node::new(Kind::Call, own, args)));
+            if let Some(function) = of_program
+                .or(of_handle)
+                .or_else(|| habits::function_path(&name, &types, self.asks_for_kinds))
+                .or_else(|| self.named_by_trait(&name, &types))
             {
                 return Ok(function.at(self.span(s, e)));
             }
@@ -1138,6 +1159,12 @@ impl Parser {
                 let end = self.arguments(&mut args)?;
                 for a in &args {
                     self.not_too_early(a)?;
+                }
+                self.bounds_for(crate::defs::last_part(&name), &mut args);
+                let is_text = matches!(args.as_slice(), [text] if text.kind == Kind::Str);
+                if let Some(own) = self.made_by_program(&name).filter(|_| !is_text) {
+                    let span = self.span(s, end);
+                    return Ok(Node::new(Kind::Call, own, args).at(span));
                 }
                 // `lines()` are those of the input.
                 let of_input =
@@ -1197,7 +1224,9 @@ impl Parser {
                 }
                 let of_rust =
                     |args| habits::function(&name, args).map(|n| self.of_library(&name, n));
-                let mut n = match known.or_else(of_rust).map(|n| self.start_written(n)) {
+                let of_trait = |args| self.called_by_trait(&name, args, &types);
+                let known = known.or_else(of_rust).or_else(of_trait);
+                let mut n = match known.map(|n| self.start_written(n)) {
                     // `Ok::<i64, String>(n)`: nothing else may say what the other type is.
                     Ok(mut made)
                         if !types.is_empty() && crate::ast::is_known_variant(&made.val) =>

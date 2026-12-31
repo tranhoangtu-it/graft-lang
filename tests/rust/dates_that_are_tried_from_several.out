@@ -1,0 +1,7 @@
+Ok(Date { y: 2024, m: 2, d: 3 })
+Err(Range)
+Err(Number(ParseIntError { kind: InvalidDigit }))
+Err(Format)
+Ok(Date { y: 2024, m: 2, d: 3 }) Ok(Date { y: 1999, m: 12, d: 31 })
+20200506 true
+true

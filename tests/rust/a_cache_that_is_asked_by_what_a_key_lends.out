@@ -1,0 +1,7 @@
+Some(1)
+false
+Some(1)
+2
+Opts { width: Some(5), title: Some("x") }
+Opts { width: None, title: Some("y") }
+Opts { width: Some(9), title: None }

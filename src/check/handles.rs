@@ -209,6 +209,9 @@ impl Checker<'_> {
     /// `*place`: what is behind it, or the place itself.
     pub(super) fn starred<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Looked> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;
+        if !self.sigs.leads.is_empty() && self.starred_lead(n, &looked, cx) {
+            return None;
+        }
         Some(self.through(&n.kids[0], looked, cx))
     }
 }

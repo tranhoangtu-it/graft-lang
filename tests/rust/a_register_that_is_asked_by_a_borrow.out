@@ -1,0 +1,4 @@
+Some(1) Some(5)
+true false ["b"]
+Some("seven") None
+Some(3) None

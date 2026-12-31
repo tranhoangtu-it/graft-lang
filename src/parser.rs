@@ -4,6 +4,8 @@
 
 mod as_str;
 mod bounds;
+mod by_argument;
+mod by_trait;
 mod changes;
 mod conversions;
 mod debug;
@@ -17,10 +19,12 @@ mod flat;
 mod habits;
 mod handed;
 mod handles;
+mod hashing;
 mod imports;
 mod inner;
 mod items;
 mod late;
+mod leads;
 mod lengths;
 mod locals;
 mod looked_at_last;
@@ -62,6 +66,7 @@ use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use changes::is_for_part;
+pub(crate) use conversions::CHANGED;
 pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use entries::made_entry;
 pub(crate) use exprs::{binary_strength, UNARY};
@@ -69,7 +74,7 @@ pub(crate) use far_names::FarNames;
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use nested::modules_in;
 pub(crate) use numbered::NUMBER;
-pub use settle::settle;
+pub use settle::{settle, settle_beside};
 pub(crate) use within::compared;
 
 type R<X> = Result<X, SyntaxError>;
@@ -134,10 +139,14 @@ pub struct Beside {
     /// Functions of the program such as `as_str`, which say nothing for other values, and those
     /// that bear the name of one of Rust's numbers, such as `try_from`.
     pub says: Vec<String>,
+    /// Types of the library that a value of the program becomes by its `From`: `<u32>`.
+    pub makes: Vec<String>,
     /// Functions that a trait asks for and that a number has by itself, such as `sin`.
     pub of_numbers: Vec<String>,
     /// Functions that some type has more than once, see `several.rs`.
     pub by_trait: Vec<String>,
+    /// A type has a function `deref`, so a `*` can stand for what it leads to, see `leads.rs`.
+    pub leads: bool,
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
@@ -186,6 +195,9 @@ impl Beside {
             names: Arc::new(FarNames::of(files)),
             ends: texts.clone().any(|text| text.contains("Drop for ")),
             copies: texts.clone().any(|text| text.contains("Clone for ")),
+            leads: texts
+                .clone()
+                .any(|text| text.contains("Deref for ") || text.contains("::deref")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
             assigns_number: texts.clone().any(operators::says_number_assigned),
             maps: texts
@@ -228,6 +240,9 @@ impl Beside {
             }
             Kind::Fn => {
                 self.next |= own == "next";
+                if own == "deref" {
+                    self.has_lead();
+                }
                 if !crate::ast::type_params(item).is_empty() {
                     self.typed.push(own.to_string());
                 }
@@ -238,6 +253,9 @@ impl Beside {
                 self.assigns_number |= operators::takes_number_assigned(item);
                 self.has_function(own);
                 self.says(own);
+                let owner = crate::defs::own_part(&item.val).strip_suffix(own);
+                let owner = owner.filter(|o| o.starts_with('<') && own.starts_with("from_"));
+                self.has_made(owner.map(|o| o.trim_end_matches(':').to_string()));
             }
             Kind::Struct | Kind::Enum => self.declares(own),
             Kind::Trait => {
@@ -266,6 +284,22 @@ impl Beside {
         }
         if traits::OF_INPUT.contains(&own) && !self.of_input.iter().any(|e| e == own) {
             self.of_input.push(own.to_string());
+        }
+    }
+
+    /// Something leads to another value, so `x.as_str()` can say which of the two is meant.
+    fn has_lead(&mut self) {
+        self.leads = true;
+        self.says("as_str");
+        self.says("as_slice");
+    }
+
+    fn has_made(&mut self, types: impl IntoIterator<Item = String>) {
+        for of in types {
+            if !self.makes.contains(&of) {
+                self.makes.push(of);
+                self.makes.sort();
+            }
         }
     }
 
@@ -466,6 +500,7 @@ fn parse_written(
         }
         return Err(errors);
     }
+    p.without_superseded(&mut items, module);
     if has_own {
         own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
     }
@@ -732,6 +767,9 @@ struct Parser {
     shows: bool,
     /// The functions are those of an `impl Debug`.
     shows_debug: bool,
+    /// They are those of an `impl LowerHex` or the like: what `fmt` is called here, and what
+    /// `x.fmt(f)` is in there.
+    shows_as: Option<(&'static str, &'static str)>,
     /// Declarations from inside of functions, and functions that a declaration stands for.
     hoisted: Vec<Node>,
     /// The type parameters of the function whose parameters are being read. There, `impl Shape`
@@ -795,9 +833,14 @@ struct Parser {
     lazy: Vec<(String, usize)>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
+    /// Those of them that only call another `from` of the type.
+    handing: Vec<String>,
     /// The functions for operators so far, by their names, each with what stands on the right
     /// side.
     operands: HashMap<String, Vec<(Ty, Node)>>,
+    /// Functions that were read already and that another `impl` has in full, see
+    /// `by_argument.rs`.
+    superseded: Vec<String>,
     /// Where chains of the function begin that an iterator was asked of, and whether that is what
     /// they still are: `.collect()` ends it.
     chains: Vec<(u32, bool)>,
@@ -807,6 +850,8 @@ struct Parser {
     streams: streams::Streams,
     /// The arrays of the type that was read last whose length has a name.
     named_lengths: Vec<lengths::Length>,
+    /// The type parameters of the function that are read now whose bound says what type they are.
+    told_here: Vec<String>,
     /// The type parameters of a function that stand for what their values are turned into, as in
     /// `T: Into<i64>`.
     converted: Vec<String>,
@@ -837,6 +882,21 @@ struct Parser {
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
     has_channels: bool,
+    /// The functions of an `impl Hash` are read, whose hasher is that of the library.
+    in_hash: bool,
+    /// The parameters of the current function that are a hasher, and those that are any kind of
+    /// range.
+    hashers: Vec<String>,
+    any_ranges: Vec<String>,
+    /// Those that have a `Clone`, in a file in which something leads to another value and is
+    /// copied.
+    cloned: Option<Vec<String>>,
+    /// The fields and functions of such a file that are or give a `&`.
+    lent_there: Vec<String>,
+    /// The functions called `write_u8` and the like that something in the file is called with.
+    written_parts: Vec<String>,
+    /// The functions of the file that take an `impl RangeBounds`.
+    bounded: Vec<String>,
     /// The file has something that changes although it is only lent.
     has_cells: bool,
     /// The arguments of `spawn` are read.
@@ -907,6 +967,7 @@ impl Parser {
             before: Vec::new(),
             shows: false,
             shows_debug: false,
+            shows_as: None,
             hoisted: Vec::new(),
             anonymous: None,
             starts: false,
@@ -935,12 +996,15 @@ impl Parser {
             far: Vec::new(),
             lazy: Vec::new(),
             conversions: HashMap::new(),
+            handing: Vec::new(),
             operands: HashMap::new(),
+            superseded: Vec::new(),
             chains: Vec::new(),
             gives_iterator: false,
             streams: streams::Streams::default(),
             named_lengths: Vec::new(),
             converted: Vec::new(),
+            told_here: Vec::new(),
             asks_for_kinds: false,
             sized: HashMap::new(),
             asked: Vec::new(),
@@ -954,6 +1018,13 @@ impl Parser {
             has_stars: false,
             imported: Vec::new(),
             has_channels: false,
+            in_hash: false,
+            hashers: Vec::new(),
+            any_ranges: Vec::new(),
+            bounded: Vec::new(),
+            cloned: None,
+            lent_there: Vec::new(),
+            written_parts: Vec::new(),
             has_cells: false,
             for_thread: false,
             ends: None,

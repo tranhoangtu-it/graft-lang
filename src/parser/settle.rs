@@ -27,12 +27,18 @@ enum Tail {
 
 /// Gives an item that was put together from pieces the one form it has in the tree.
 pub fn settle(item: &mut Node) {
+    settle_beside(item, &super::Beside::default());
+}
+
+/// The same for an item beside others that say how it is read.
+pub fn settle_beside(item: &mut Node, beside: &super::Beside) {
     settle_effects(item);
     settle_blocks(item);
     if super::statics::settle_kind(item) {
         settle_blocks(item);
     }
-    if item.kind == Kind::Fn {
+    // A star can stand for what a `deref` of the program gives.
+    if item.kind == Kind::Fn && !beside.leads {
         super::handles::settle_stars(item);
     }
 }

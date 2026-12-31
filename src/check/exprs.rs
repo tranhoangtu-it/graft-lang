@@ -334,6 +334,9 @@ impl<'s> Checker<'s> {
         if (left, right, op) == (Ty::String, Ty::Char, "+") {
             return Some(Ty::String);
         }
+        if is_comparison(op) && left != right && self.compared_apart(n, op, (left, right), cx) {
+            return None;
+        }
         let lists = match (left.element(), right.element()) {
             (Some(a), Some(b)) => cx.unify(a, b),
             _ => false,

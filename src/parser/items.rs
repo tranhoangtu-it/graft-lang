@@ -154,7 +154,20 @@ impl Parser {
         let is_generic = |name: &str| names.iter().any(|g| g == name);
         self.of_type = Some((of, generics));
         let mut items = Vec::new();
-        self.shows = matches!(of_trait, "Display" | "Debug");
+        let is_own_trait = self.beside.traits.iter().any(|t| t == of_trait);
+        self.in_hash = of_trait == "Hash" && !is_own_trait;
+        if of_trait == "DerefMut" {
+            // What `impl Deref` says.
+            if let Some(of) = self.elements.get(&format!("*{owner}")).copied() {
+                let own = "Self::Target".to_string();
+                self.aliases.insert(own, (vec![], of));
+            }
+        }
+        let format = crate::defs::FORMATS.iter().find(|(of, ..)| *of == of_trait);
+        self.shows_as = format
+            .filter(|_| !is_own_trait)
+            .map(|(_, own, hand)| (*own, *hand));
+        self.shows = matches!(of_trait, "Display" | "Debug") || self.shows_as.is_some();
         self.shows_debug = of_trait == "Debug";
         // `IndexMut` gives a place in what `Index` has the type of.
         if let Some(of) = self.elements.get(&owner).filter(|_| of_trait == "IndexMut") {
@@ -168,8 +181,14 @@ impl Parser {
                 self.bump()?;
                 let (own, _, _) = self.ident("a type name")?;
                 self.expect(T::Assign)?;
-                let is = self.kept_type()?.ty.get().unwrap_or(of);
+                let is = match self.list_of_any_length()? {
+                    Some(list) => list,
+                    None => self.kept_type()?.ty.get().unwrap_or(of),
+                };
                 self.expect(T::Semi)?;
+                if of_trait == "Deref" {
+                    self.elements.insert(format!("*{owner}"), is);
+                }
                 // What a loop goes through is a list, whatever gives its values in Rust.
                 let item = self.aliases.get("Self::Item").map(|(_, ty)| *ty);
                 let is = match (is, item) {
@@ -199,6 +218,13 @@ impl Parser {
         }
         self.shows = false;
         self.shows_debug = false;
+        self.shows_as = None;
+        if std::mem::take(&mut self.in_hash) {
+            items = items.into_iter().map(super::hashing::fed).collect();
+        }
+        if of_trait == "Hasher" && !is_own_trait {
+            items = self.of_hasher(&owner, of, items)?;
+        }
         if of_trait == "Debug" && !items.iter().any(|f| f.val == DEBUG_TEXT) {
             let msg = "`Debug` asks for `fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result`";
             return self.err("E0002", msg.to_string());
@@ -250,10 +276,14 @@ impl Parser {
         if let Some(from) = made_of {
             items = self.made_from(&owner, from, items)?;
         }
+        if of_trait == "Deref" && !is_own_trait {
+            items = self.leading(&owner, items);
+        }
         if of_trait == "IntoIterator" {
             items = self.gone_through(&owner, changes, items)?;
         }
         items = self.of_operator(&owner, named, (of_trait, operand), items)?;
+        items = self.by_argument(&owner, of, (of_trait, operand), items)?;
         let of = last_part(owner.trim_matches(['<', '>'])).to_string();
         let is_own_trait = self.traits.contains_key(of_trait);
         for item in items.iter_mut().filter(|_| !owner.is_empty()) {
@@ -325,6 +355,13 @@ impl Parser {
             }
             T::Const => self.const_item(),
             T::Ident(w) if w == "trait" => self.trait_item(),
+            T::Ident(w) if w == "type" && matches!(self.peek2(), T::Ident(_)) => {
+                // One that stands for a type was left out; this one has a mistake of its own.
+                self.bump()?;
+                self.alias()?;
+                let msg = "a name for a type stands beside the declarations of a file";
+                self.err("E0002", msg.to_string())
+            }
             other => {
                 let hint = match other {
                     T::Ident(w) => FOREIGN.iter().find(|(f, _)| f == w).map(|(_, h)| *h),
@@ -442,6 +479,7 @@ impl Parser {
                     if is.is_iterator {
                         self.iterators.push(name.clone());
                     }
+                    self.told_here.push(name.clone());
                     self.aliases.insert(name, (vec![], ty));
                 }
                 None => {
@@ -477,6 +515,7 @@ impl Parser {
         let mut generics = of_type.unwrap_or_default();
         let count = generics.len();
         self.converted.clear();
+        self.told_here.clear();
         self.iterators.clear();
         self.taken_from.clear();
         let written = self.generics()?;
@@ -486,6 +525,14 @@ impl Parser {
             generics.extend(g.kids);
         }
         for (name, mut bounds) in self.bounds_ahead()? {
+            // `K: Borrow<Q>`: a text is of one type here, and so is what is lent.
+            if let Some(Ty::Named(of, [])) = bounds.seen_as.take() {
+                if generics.iter().skip(count).any(|p| p.val == of) {
+                    generics.retain(|p| p.val != of);
+                    let key = Ty::named(&name);
+                    self.aliases.insert(of.to_string(), (vec![], key));
+                }
+            }
             if let Some(ty) = bounds.ty.take() {
                 if bounds.is_iterator {
                     self.iterators.push(name.clone());
@@ -494,11 +541,27 @@ impl Parser {
                 if bounds.converts {
                     self.converted.push(name.clone());
                 }
+                self.told_here.push(name.clone());
                 self.aliases.insert(name, (vec![], ty));
                 continue;
             }
             add_bounds(&mut generics, &name, bounds);
         }
+        let told = std::mem::take(&mut self.told_here);
+        // `I: IntoIterator<Item = S>, S: Into<String>`: the second one says what the first is.
+        for name in &told {
+            let known = self.aliases.clone();
+            if let Some((_, ty)) = self.aliases.get_mut(name) {
+                *ty = ty.map(&mut |t| match t {
+                    Ty::Named(of, []) if of != name && told.iter().any(|n| n == of) => {
+                        known.get(of).map(|(_, ty)| habits::kept(*ty))
+                    }
+                    _ => None,
+                });
+            }
+        }
+        self.hashers.clear();
+        self.any_ranges.clear();
         // Those that `x: impl Shape` stands for are added to them.
         self.anonymous = Some(generics);
         self.expect(T::LParen)?;
@@ -642,10 +705,10 @@ impl Parser {
         kids.extend(generics);
         let mut f = Node::new(Kind::Fn, name, kids).at(self.span(start, end));
         if self.shows && f.val == "fmt" {
-            let name = if self.shows_debug {
-                DEBUG_TEXT
-            } else {
-                "to_string"
+            let name = match self.shows_as {
+                Some((own, _)) => own,
+                None if self.shows_debug => DEBUG_TEXT,
+                None => "to_string",
             };
             traits::as_text(&mut f, name);
             self.tails = true;
@@ -657,7 +720,7 @@ impl Parser {
             }
             settle_blocks(&mut f);
         }
-        if std::mem::take(&mut self.has_stars) {
+        if std::mem::take(&mut self.has_stars) && !self.beside.leads {
             settle_stars(&mut f);
         }
         Ok(f)
@@ -731,6 +794,9 @@ impl Parser {
         let is_of_rust = by_trait.unwrap_or_else(|| !self.beside.says.contains(&function));
         let plain = of.strip_prefix('<').and_then(|of| of.strip_suffix('>'));
         let plain = plain.filter(|_| is_of_rust && super::said::belongs_to_numbers(&function));
+        // `<u32>::from(x)` for an `impl From<Rgb> for u32` of the program.
+        let is_told = by_trait.is_some() && !self.beside.makes.contains(&of);
+        let plain = plain.filter(|_| function != "from" || is_told);
         let is_number = |of: &&str| Ty::parse(of).is_some_and(|t| t.is_scalar() || t.is_wide());
         let of = plain.filter(is_number).unwrap_or(&of);
         let is_kept = is_declared || self.beside.by_trait.contains(&function);
@@ -818,6 +884,7 @@ impl Parser {
             t.ty.set(ty);
         }
         let e = t.span.end;
+        self.note_param(&name, t.ty.get());
         // What is lent is changed or not as its type says.
         let lent =
             t.ty.get()

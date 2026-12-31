@@ -452,8 +452,8 @@ impl<'s> Checker<'s> {
                 continue;
             };
             // The function of a type says itself what it makes of all this, if anything.
-            let asks = ty.filter(|_| !spec.quoted && spec.base.is_none());
-            let asks = asks.and_then(|t| self.asks_of(t.target()));
+            let asks = ty.filter(|_| !spec.quoted);
+            let asks = asks.and_then(|t| self.asks_of(t.target(), spec.base));
             if asks.is_some_and(|a| a != Asks::HandsOn) {
                 continue;
             }
@@ -473,6 +473,8 @@ impl<'s> Checker<'s> {
                     Some(("{:.2}", "f64", ty))
                 }
                 // How many digits a negative number has there depends on its type.
+                // What it stands for is known where the function is called.
+                Some(ty) if spec.base.is_some() && matches!(ty.target(), Ty::Param(_)) => None,
                 Some(ty) if spec.base.is_some_and(Base::is_exponent) => {
                     let fits = ty.has_point() || ty.is_whole() || ty.is_wide();
                     (!fits).then_some(("{:e}", "f64", ty))
@@ -541,12 +543,13 @@ impl<'s> Checker<'s> {
 
     /// What the function of a type of the program that gives its text makes of a width and the
     /// like, if the type has such a function.
-    fn asks_of(&self, ty: Ty) -> Option<Asks> {
+    fn asks_of(&self, ty: Ty, base: Option<Base>) -> Option<Asks> {
         let Ty::Named(name, _) = ty else {
             return None;
         };
         let is_own = !BUILTIN_TYPES.contains(&name) && module_of(name) != LIBRARY;
-        let text = is_own.then(|| self.sigs.function(&format!("{name}::to_string")));
+        let function = base.map_or("to_string", crate::defs::format_function);
+        let text = is_own.then(|| self.sigs.function(&format!("{name}::{function}")));
         text.flatten().map(|f| f.asks)
     }
 
@@ -618,7 +621,7 @@ impl<'s> Checker<'s> {
             // The word a value of one word is, whatever its type; where a value that
             // was borrowed to be changed lies; the bytes from one element of a list
             // to the next.
-            "__word" | "__at" | "__stride" | "__hash" => {
+            "__word" | "__at" | "__stride" | "__hash" | "__kind_shown" => {
                 self.lend(n, 0, None, cx);
                 Ty::I64
             }
@@ -630,9 +633,18 @@ impl<'s> Checker<'s> {
             }
             // Writes a value the way `print` does, at the end of a string, and gives
             // the word the string has then. For `__show` it is part of another value.
-            "__show" | "__show_plain" => {
+            "__show" | "__show_plain" | "__feed" => {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "string", cx));
                 self.lend(n, 1, None, cx);
+                Ty::I64
+            }
+            // The same for a placeholder of the kind that the third one says, a number as it is
+            // written, with the digits after the point.
+            "__show_in_kind" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "string", cx));
+                self.lend(n, 1, None, cx);
+                self.child(n, 2, cx, |c, a, cx| c.expect(a, Ty::I64, "kind", cx));
+                self.child(n, 3, cx, |c, a, cx| c.expect(a, Ty::I64, "digits", cx));
                 Ty::I64
             }
             // Writes a value as JSON at the end of a string, and gives the word the

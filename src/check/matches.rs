@@ -264,6 +264,9 @@ impl<'s> Checker<'s> {
             || ty.is_whole()
             || ty.is_wide()
             || matches!(ty, Ty::Char | Ty::Bool | Ty::String | BIG);
+        if !supported && self.led_match(n, ty, cx) {
+            return None;
+        }
         if !supported {
             let hint = match ty {
                 Ty::F64 | Ty::F32 => "; compare numbers with a point by `if`",

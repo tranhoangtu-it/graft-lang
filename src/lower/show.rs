@@ -6,7 +6,7 @@
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
-use crate::defs::{module_of, Asks, DEBUG_TEXT, LIBRARY};
+use crate::defs::{format_function, module_of, Asks, DEBUG_TEXT, LIBRARY};
 use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
@@ -42,11 +42,14 @@ fn said_by(spec: &Spec, given: &Given) -> i64 {
         Side::Center => 3,
     };
     let has_width = given.width.is_some() || spec.width > 0;
+    let is_alternate = spec.pretty || spec.prefix;
     let has_digits = given.digits.is_some() || spec.digits.is_some();
     i64::from(has_width)
         | i64::from(has_digits) << 1
         | i64::from(spec.plus) << 2
-        | i64::from(spec.pretty) << 3
+        | i64::from(is_alternate) << 3
+        | i64::from(spec.zeros) << 5
+        | i64::from(spec.side != Side::Natural) << 6
         | side << 8
         | i64::from(spec.fill.map_or(0, u32::from)) << 16
 }
@@ -330,8 +333,15 @@ impl<'a> Lowerer<'a> {
     /// The string `out` with a value written the way `spec` says.
     fn shown_as(&mut self, out: Expr, ty: Ty, word: Expr, spec: Spec, given: Given) -> R<Expr> {
         if !spec.quoted && spec != Spec::default() {
-            if let Some(asks) = self.asks_of(ty) {
-                return self.shown_by_itself(out, ty, word, spec, given, asks);
+            if let Some(own) = self.asks_of(ty, spec.base) {
+                return self.shown_by_itself(out, ty, own, word, spec, given);
+            }
+            let is_number = ty.is_whole() || ty.is_wide() || ty.has_point() || ty == BIG;
+            if spec.base.is_some() && !is_number {
+                return Err(format!(
+                    "`{{:x}}` and the like write numbers and types with a function for it, as `impl LowerHex` has, and not a `{}`",
+                    ty.name()
+                ));
             }
         }
         let aligned = spec.width > 0 || given.width.is_some();
@@ -458,13 +468,73 @@ impl<'a> Lowerer<'a> {
 
     /// What the function that gives the text of a value of the program makes of a width and the
     /// like, if it has one.
-    fn asks_of(&self, ty: Ty) -> Option<Asks> {
+    fn asks_of(&self, ty: Ty, base: Option<Base>) -> Option<(&'static str, Asks)> {
         let Ty::Named(name, _) = ty.target() else {
             return None;
         };
         let is_own = !BUILTIN_TYPES.contains(&name) && module_of(name) != LIBRARY;
-        let text = self.own(name, "to_string").filter(|_| is_own)?;
-        Some(self.types.function(text)?.asks)
+        let function = base.map_or("to_string", format_function);
+        let text = self.own(name, function).filter(|_| is_own)?;
+        Some((text, self.types.function(text)?.asks))
+    }
+
+    /// The string `out` with the text at its end that the function of the program gives for a
+    /// value.
+    fn shown_by(&mut self, out: Expr, ty: Ty, function: &'static str, value: Expr) -> R<Expr> {
+        let Ty::Named(_, types) = ty.target() else {
+            return internal(format!("no text for `{}`", ty.name()));
+        };
+        let symbol = self.symbol_of(function, types);
+        let made = Expr::call(&symbol, vec![value]);
+        let text = self.kept(vec![made], Ty::String)?.place.word(0);
+        Ok(self.runtime("__add", vec![out, text]))
+    }
+
+    /// The value as a placeholder of the kind `code` has it, without a width: the bits of a digit
+    /// for a base, 6 and 7 for an exponent and 0 for none, and 16 more with digits after the
+    /// point. For the functions of the library that hand a placeholder on.
+    pub(super) fn shown_in_kind(
+        &mut self,
+        out: Expr,
+        ty: Ty,
+        word: Expr,
+        code: i64,
+        digits: Expr,
+    ) -> R<Expr> {
+        let base = match code & 15 {
+            1 => Some(Base::Binary),
+            3 => Some(Base::Octal),
+            4 => Some(Base::Hex),
+            5 => Some(Base::HexUpper),
+            6 => Some(Base::Exponent),
+            7 => Some(Base::ExponentUpper),
+            _ => None,
+        };
+        if let Some((function, _)) = self.asks_of(ty, base) {
+            return self.shown_by(out, ty, function, word);
+        }
+        let spec = Spec {
+            base,
+            ..Spec::default()
+        };
+        let digits = (code >= 16 && ty.has_point()).then_some(digits);
+        let given = Given {
+            digits,
+            width: None,
+        };
+        self.shown_as(out, ty, word, spec, given)
+    }
+
+    /// What kind of value a placeholder is handed on for: 1 for a whole number, 2 for one with a
+    /// point, 0 for a text, a character or a truth value, 4 for a `dyn`, and 3 for all others.
+    pub(super) fn kind_shown(ty: Ty) -> i64 {
+        match ty {
+            _ if ty.is_whole() || ty.is_wide() || ty == BIG => 1,
+            _ if ty.has_point() => 2,
+            Ty::String | Ty::Char | Ty::Bool => 0,
+            Ty::Dyn(..) => 4,
+            _ => 3,
+        }
     }
 
     /// A value of a type of the program whose own function writes it. That one is told what the
@@ -473,13 +543,13 @@ impl<'a> Lowerer<'a> {
         &mut self,
         out: Expr,
         ty: Ty,
+        (function, asks): (&'static str, Asks),
         word: Expr,
         spec: Spec,
         given: Given,
-        asks: Asks,
     ) -> R<Expr> {
         match asks {
-            Asks::Nothing => return self.shown(out, ty, word, false),
+            Asks::Nothing => return self.shown_by(out, ty, function, word),
             Asks::Itself => {}
             Asks::HandsOn => {
                 return Err(format!(
@@ -499,7 +569,7 @@ impl<'a> Lowerer<'a> {
         let [out, word, width, digits] = held;
         let call = self.runtime("__ask_format", vec![Expr::Const(how), width, digits]);
         self.out.push(Stmt::Do(call));
-        self.shown(out, ty, word, false)
+        self.shown_by(out, ty, function, word)
     }
 
     /// The same for a value that consists of others, as `{:#?}`, `{:.2?}` or `{:4?}` have it. The

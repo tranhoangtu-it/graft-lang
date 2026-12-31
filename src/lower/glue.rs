@@ -14,6 +14,7 @@ impl Lowerer<'_> {
             Glue::Start(_) | Glue::Taken(_) => 0,
             Glue::Drop | Glue::Clone | Glue::Hash => 1,
             Glue::DropRest | Glue::Equal | Glue::Order | Glue::Show | Glue::Say(_) => 2,
+            Glue::Feed => 2,
             Glue::Json | Glue::Read => 2,
         };
         let mut params = self.word_locals(takes);
@@ -21,7 +22,7 @@ impl Lowerer<'_> {
             Glue::Drop | Glue::DropRest | Glue::Start(_) | Glue::Taken(_) => Ty::Unit,
             Glue::Clone => ty,
             Glue::Equal | Glue::Order | Glue::Hash | Glue::Show | Glue::Say(_) => Ty::I64,
-            Glue::Json => Ty::I64,
+            Glue::Json | Glue::Feed => Ty::I64,
             Glue::Read => Ty::with_args("option", &[ty]),
         };
         if self.layouts.width(self.ret)? > 1 {
@@ -37,6 +38,7 @@ impl Lowerer<'_> {
             Glue::Equal => self.equal_glue(ty, param(0), param(1))?,
             Glue::Order => self.order_glue(ty, param(0), param(1))?,
             Glue::Hash => self.hash_glue(ty, param(0))?,
+            Glue::Feed => self.feed_glue(ty, params[0], param(1))?,
             Glue::Show => self.show_glue(ty, params[0], param(1))?,
             Glue::Json => self.json_glue(ty, params[0], param(1))?,
             Glue::Read => self.read_glue(ty, param(0), param(1))?,
@@ -50,7 +52,7 @@ impl Lowerer<'_> {
 
     /// Runs `each` for the parts of a struct, or for those of the variant whose
     /// number is `tag`.
-    fn for_members(
+    pub(super) fn for_members(
         &mut self,
         ty: Ty,
         tag: &Expr,
@@ -72,14 +74,14 @@ impl Lowerer<'_> {
     }
 
     /// The number of the variant in a local, for an enum.
-    fn tag(&mut self, ty: Ty, place: &Place) -> R<Expr> {
+    pub(super) fn tag(&mut self, ty: Ty, place: &Place) -> R<Expr> {
         if self.layouts.shape(ty)?.is_enum {
             return Ok(self.steady(place.word(0)));
         }
         Ok(Expr::Const(0))
     }
 
-    fn return_word(&mut self, value: Expr) {
+    pub(super) fn return_word(&mut self, value: Expr) {
         self.out.push(Stmt::Return(Some(value)));
     }
 

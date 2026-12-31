@@ -55,7 +55,7 @@ impl Lowerer<'_> {
 
     /// Whether the values are numbers that say it all, such as those of an enum
     /// that holds nothing.
-    fn is_number(&self, ty: Ty) -> R<bool> {
+    pub(super) fn is_number(&self, ty: Ty) -> R<bool> {
         Ok(match ty {
             Ty::I64 | Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Fn(..) => true,
             Ty::Named(..) => {
@@ -204,7 +204,7 @@ impl Lowerer<'_> {
     }
 
     /// The function of this name that the program has for the values of a type.
-    fn own_of(&self, ty: Ty, function: &str) -> Option<&'static str> {
+    pub(super) fn own_of(&self, ty: Ty, function: &str) -> Option<&'static str> {
         match ty {
             Ty::Named(name, _) if !BUILTIN_TYPES.contains(&name) => self.own(name, function),
             Ty::Dyn(name, _) => self.own(name, function),
@@ -227,6 +227,10 @@ impl Lowerer<'_> {
         if let Some((inner, _)) = ty.behind() {
             let a = self.seen_behind(a, inner)?;
             return self.hash(inner, a);
+        }
+        // What `impl Hash` gives to a hasher says which values can be equal.
+        if let Some(fed) = self.fed_by_program(ty, &a)? {
+            return Ok(self.runtime("__hash_text", vec![fed]));
         }
         if self.is_number(ty)? {
             return Ok(self.runtime("__hash_word", vec![a]));

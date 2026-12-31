@@ -1,0 +1,227 @@
+// What a value gives to a hasher, as Rust has it, and the hasher of its library. `kept` has one
+// part after the other as `Hasher` is told them: a byte that says which function of `Hasher` it
+// is, and the bytes of the number, or for `write` how many there are and those.
+//   1 write, 2 write_u8, 3 write_u16, 4 write_u32, 5 write_u64, 6 write_u128, and with 8 more
+//   the same for numbers with a sign
+struct DefaultHasher {
+    kept: string,
+}
+
+fn DefaultHasher::new() -> DefaultHasher {
+    DefaultHasher { kept: "" }
+}
+
+fn DefaultHasher::default() -> DefaultHasher {
+    DefaultHasher { kept: "" }
+}
+
+// `x.hash(&mut hasher)`
+fn DefaultHasher::feed_hash<T>(to: &mut DefaultHasher, x: &T) {
+    to.kept = __own(__feed(__clone_text(__word(to.kept)), x));
+}
+
+fn DefaultHasher::write(to: &mut DefaultHasher, bytes: &[u8]) {
+    let mut s = __add_byte(__clone_text(__word(to.kept)), 1);
+    s = __feed_bits(s, len(bytes), 8);
+    for b in bytes {
+        s = __add_byte(s, to_i64(b));
+    }
+    to.kept = __own(s);
+}
+
+fn DefaultHasher::write_u8(to: &mut DefaultHasher, n: u8) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), to_i64(n), 2));
+}
+
+fn DefaultHasher::write_u16(to: &mut DefaultHasher, n: u16) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), to_i64(n), 3));
+}
+
+fn DefaultHasher::write_u32(to: &mut DefaultHasher, n: u32) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), to_i64(n), 4));
+}
+
+fn DefaultHasher::write_u64(to: &mut DefaultHasher, n: u64) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), __word(n), 5));
+}
+
+fn DefaultHasher::write_usize(to: &mut DefaultHasher, n: u64) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), __word(n), 5));
+}
+
+fn DefaultHasher::write_i8(to: &mut DefaultHasher, n: i8) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), to_i64(n), 10));
+}
+
+fn DefaultHasher::write_i16(to: &mut DefaultHasher, n: i16) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), to_i64(n), 11));
+}
+
+fn DefaultHasher::write_i32(to: &mut DefaultHasher, n: i32) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), to_i64(n), 12));
+}
+
+fn DefaultHasher::write_i64(to: &mut DefaultHasher, n: i64) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), n, 13));
+}
+
+fn DefaultHasher::write_isize(to: &mut DefaultHasher, n: i64) {
+    to.kept = __own(__feed_int(__clone_text(__word(to.kept)), n, 13));
+}
+
+// The parts a value gives to a hasher, each with its number and its bytes.
+fn hash_parts<T>(x: &T) -> vec<(i64, vec<u8>)> {
+    let kept: string = __own(__feed(__word(""), x));
+    let mut parts: vec<(i64, vec<u8>)> = [];
+    let from = __word(kept) + 8;
+    let end = len(kept);
+    let mut at = 0;
+    while at < end {
+        let kind = __peek8(from + at);
+        let mut count = __size_of_part(kind);
+        at += 1;
+        if kind == 1 {
+            count = __bits_at(from + at, 8);
+            at += 8;
+        }
+        let mut bytes: vec<u8> = [];
+        for i in 0..count {
+            bytes.push(to_u8(__peek8(from + at + i)));
+        }
+        parts.push((kind, bytes));
+        at += count;
+    }
+    parts
+}
+
+fn __size_of_part(kind: i64) -> i64 {
+    match kind & 7 {
+        2 => 1,
+        3 => 2,
+        4 => 4,
+        5 => 8,
+        _ => 16,
+    }
+}
+
+// The lowest `count` bytes of a number, the lowest first.
+fn __feed_bits(s: i64, n: i64, count: i64) -> i64 {
+    let mut out = s;
+    for i in 0..count {
+        out = __add_byte(out, n >> i * 8 & 255);
+    }
+    out
+}
+
+fn __feed_int(s: i64, n: i64, kind: i64) -> i64 {
+    __feed_bits(__add_byte(s, kind), n, __size_of_part(kind))
+}
+
+fn __feed_wide(s: i64, high: i64, low: i64, kind: i64) -> i64 {
+    __feed_bits(__feed_bits(__add_byte(s, kind), low, 8), high, 8)
+}
+
+// Its bytes, and one that is in no text.
+fn __feed_text(s: i64, t: i64) -> i64 {
+    let out = __feed_bits(__add_byte(s, 1), __peek(t), 8);
+    __add_byte(__add_byte(__add(out, t), 2), 255)
+}
+
+fn __bits_at(at: i64, count: i64) -> i64 {
+    let mut n = 0;
+    for i in 0..count {
+        n = n | __peek8(at + i) << i * 8;
+    }
+    n
+}
+
+// One value after the other, after how many there are.
+fn __feed_all<T>(s: i64, all: &[T]) -> i64 {
+    let mut out = __feed_int(s, len(all), 5);
+    for x in all {
+        out = __feed(out, x);
+    }
+    out
+}
+
+fn __feed_deque<T>(s: i64, d: &deque<T>) -> i64 {
+    let all = d.to_vec();
+    __feed_all(s, &all)
+}
+
+fn __feed_btree_set<T>(s: i64, set: &BTreeSet<T>) -> i64 {
+    let all = set.to_vec();
+    __feed_all(s, &all)
+}
+
+fn __feed_btree_map<K, V>(s: i64, m: &BTreeMap<K, V>) -> i64 {
+    let all = m.entries();
+    __feed_all(s, &all)
+}
+
+fn __sip_round(v: &mut vec<u64>) {
+    v[0] = v[0].wrapping_add(v[1]);
+    v[2] = v[2].wrapping_add(v[3]);
+    v[1] = v[1].rotate_left(13) ^ v[0];
+    v[3] = v[3].rotate_left(16) ^ v[2];
+    v[0] = v[0].rotate_left(32);
+    v[2] = v[2].wrapping_add(v[1]);
+    v[0] = v[0].wrapping_add(v[3]);
+    v[1] = v[1].rotate_left(17) ^ v[2];
+    v[3] = v[3].rotate_left(21) ^ v[0];
+    v[2] = v[2].rotate_left(32);
+}
+
+fn __sip_word(v: &mut vec<u64>, word: i64) {
+    let m: u64 = __as_u64(word);
+    v[3] = v[3] ^ m;
+    __sip_round(v);
+    v[0] = v[0] ^ m;
+}
+
+fn __as_u64(word: i64) -> u64 {
+    to_u64(word)
+}
+
+// SipHash with one round for each word and three at the end, with the keys that Rust's
+// `DefaultHasher::new()` has.
+fn DefaultHasher::finish(h: &DefaultHasher) -> u64 {
+    let mut v: vec<u64> = [
+        to_u64(0x736f6d6570736575),
+        to_u64(0x646f72616e646f6d),
+        to_u64(0x6c7967656e657261),
+        to_u64(0x7465646279746573),
+    ];
+    let from = __word(h.kept) + 8;
+    let end = len(h.kept);
+    let mut at = 0;
+    let mut word = 0;
+    let mut filled = 0;
+    let mut total = 0;
+    while at < end {
+        let kind = __peek8(from + at);
+        let mut count = __size_of_part(kind);
+        at += 1;
+        if kind == 1 {
+            count = __bits_at(from + at, 8);
+            at += 8;
+        }
+        for i in 0..count {
+            word = word | __peek8(from + at + i) << filled * 8;
+            filled += 1;
+            if filled == 8 {
+                __sip_word(&mut v, word);
+                word = 0;
+                filled = 0;
+            }
+        }
+        at += count;
+        total += count;
+    }
+    __sip_word(&mut v, word | (total & 255) << 56);
+    v[2] = v[2] ^ to_u64(255);
+    __sip_round(&mut v);
+    __sip_round(&mut v);
+    __sip_round(&mut v);
+    v[0] ^ v[1] ^ v[2] ^ v[3]
+}

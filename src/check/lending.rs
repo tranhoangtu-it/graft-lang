@@ -198,17 +198,26 @@ impl<'s> Checker<'s> {
             let as_place = |t: Ty| Ty::Ref(cx.resolve(t).leak(), mutable);
             let (want, got) = (as_place(want), as_place(got));
             let msg = format!("expected `{}`, found `{}`", want.name(), got.name());
-            self.error(cx, "E0201", n, msg, None);
+            // `&mut self.guard` for the place behind a lock that is held.
+            let behind = got.target().behind().map(|(inner, _)| cx.resolve(inner));
+            let is_behind = n.kind == Kind::Ref && behind == Some(want.target());
+            let fix = is_behind.then(|| {
+                let star = Node::new(Kind::Unary, "*", vec![n.kids[0].clone()]);
+                let better = Node::new(Kind::Ref, n.val.clone(), vec![star]);
+                self.swap(cx, n, &better, "lend what is behind it".to_string())
+            });
+            self.error(cx, "E0201", n, msg, fix);
             return None;
         }
         // A lock changes in the hands of whoever looks at it.
         // The place of what no copy can stand for is given to whoever only looks at it.
         let is_place = got.is_fixed() || self.sigs.copier(got).is_some();
-        if mutable && !is_place && !self.writable(n, looked.spot.as_ref(), cx) {
+        let changes = mutable && !Self::is_in_lead(cx);
+        if changes && !is_place && !self.writable(n, looked.spot.as_ref(), cx) {
             return None;
         }
         if let Some((var, path)) = looked.var_and_path() {
-            if mutable {
+            if changes {
                 self.may_write(var, path, "lent", n, cx);
                 cx.note_write(var, path, None);
             }

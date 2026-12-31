@@ -1,0 +1,3 @@
+Req { url: "a/b", limit: Some(5), tags: ["x", "y", "p", "q", "z"], body: [1, 2] }
+None Some(3)
+true false

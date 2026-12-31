@@ -186,6 +186,21 @@ impl Parser {
             false => Vec::new(),
         };
         let args = self.with_defaults(&name, args);
+        let hasher_at = match crate::defs::last_part(&name) {
+            "HashMap" => 3,
+            "HashSet" => 2,
+            _ => usize::MAX,
+        };
+        if args.len() == hasher_at && !self.declares(&name) {
+            return Err(SyntaxError {
+                code: "E0005",
+                msg: format!(
+                    "a `{name}` goes through its entries in an order that its hasher decides, and here there is one hasher for all; leave the last type out, and sort what is written"
+                ),
+                start: s,
+                end: e,
+            });
+        }
         if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
             return Ok(*of);
         }
@@ -292,7 +307,10 @@ impl Parser {
             }
             args.push(match self.number_arg()? {
                 Some(number) => number,
-                None => habits::kept(self.written_type()?),
+                None => match self.list_of_any_length()? {
+                    Some(list) => list,
+                    None => habits::kept(self.written_type()?),
+                },
             });
             if !self.eat(&T::Comma)? {
                 break;
@@ -300,6 +318,20 @@ impl Parser {
         }
         self.close_angle()?;
         Ok(args)
+    }
+
+    /// `[u8]` as a type argument, as in `AsRef<[u8]>` and `Box<[u8]>`: nobody says how long the
+    /// list is, and a `vec` is one like that.
+    pub(super) fn list_of_any_length(&mut self) -> R<Option<Ty>> {
+        let is_one =
+            *self.peek() == T::LBracket && !super::traits::has_length(&self.toks[self.pos + 1..]);
+        if !is_one {
+            return Ok(None);
+        }
+        self.bump()?;
+        let elem = habits::on_the_heap(habits::kept(self.written_type()?));
+        self.expect(T::RBracket)?;
+        Ok(Some(Ty::Vec(elem.leak())))
     }
 
     /// The `>` that closes type arguments. It may be the first half of `>>`, `>=`

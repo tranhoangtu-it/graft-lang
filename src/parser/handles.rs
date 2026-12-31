@@ -516,8 +516,14 @@ impl Parser {
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
         let at = self.pos;
         self.bump()?;
+        let is_twice = *self.peek() == T::Star;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
+        // `*view.name` for a `name: &'a Name` is the `Name` that is lent there, and only a second
+        // star is what that leads to.
+        if self.beside.leads && !is_twice && self.is_lent_there(&operand) {
+            return Ok(operand);
+        }
         // `*map.entry(key).or_default()`, whose entry is there from then on.
         if self.entry_until == self.last_end {
             if !self.is_place_here(at) {
@@ -536,6 +542,7 @@ impl Parser {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
         let is_said = match operand.kind {
+            _ if self.beside.leads => true,
             Kind::Var => true,
             Kind::Call => self.keeps_stars,
             _ => false,

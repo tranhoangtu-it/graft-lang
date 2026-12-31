@@ -54,6 +54,7 @@ const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/one_by_one.gft")),
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/string_more.gft")),
+    ("string", include_str!("prelude/padding.gft")),
     ("string", include_str!("prelude/string_patterns.gft")),
     ("string", include_str!("prelude/unicode.gft")),
     ("string", include_str!("prelude/unicode_more.gft")),
@@ -115,6 +116,8 @@ const SHARED: &[(&str, &str)] = &[
     ("string", include_str!("prelude/utf8.gft")),
     ("", include_str!("prelude/io_traits.gft")),
     ("", include_str!("prelude/cursor.gft")),
+    ("", include_str!("prelude/hasher.gft")),
+    ("", include_str!("prelude/bounds.gft")),
     ("Write", include_str!("prelude/writing.gft")),
     ("Read", include_str!("prelude/reading.gft")),
 ];

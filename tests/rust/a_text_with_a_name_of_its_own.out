@@ -1,0 +1,11 @@
+hello-world 7 11
+true false
+hello-world/big-cat
+["hello", "world"] Some(4)
+22
+[Slug("big-cat"), Slug("hello-world")]
+hello-world|HELLO-WORLD   |
+hello-world
+both
+big-cat 7
+hello-world 11

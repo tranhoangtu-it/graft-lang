@@ -4,6 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::types::Ty;
 
+use super::by_argument::{hands_on, sense};
 use super::habits::{kept, looked_at};
 use super::{Parser, R};
 
@@ -47,6 +48,50 @@ pub(super) fn meaning(function: &Node) -> Option<Node> {
     Some(without_copies(&function.kids[3], own))
 }
 
+/// The `into_iter` of an `impl IntoIterator for &mut Name` as a function that lends the list a
+/// loop changes the elements of: `self.items.iter_mut()` is a place in `self`. `None` for one
+/// that goes through something else, which a loop here cannot change.
+fn changed_in_place(mut f: Node) -> Option<Node> {
+    let ret = f.kids[1].ty.get();
+    let Some(list @ Ty::Vec(_)) = ret.filter(|_| f.kind == Kind::Fn) else {
+        return None;
+    };
+    let body = &mut f.kids[3];
+    let [value] = body.kids.as_mut_slice() else {
+        return None;
+    };
+    let value = match value.kind {
+        Kind::Return => value.kids.first_mut()?,
+        _ => value,
+    };
+    let span = value.span;
+    let inner = match value.kind {
+        Kind::Call if value.val == ".iter_mut" => value.kids.first()?.clone(),
+        Kind::Ref if value.val == "&mut" => value.kids.first()?.clone(),
+        _ => return None,
+    };
+    if !super::habits::is_place(&inner) {
+        return None;
+    }
+    *value = Node::new(Kind::Ref, "&mut", vec![inner]).at(span);
+    let own = f.kids[0].kids.first_mut()?;
+    let changed = Ty::Ref(own.kids[0].ty.get()?.target().leak(), true);
+    own.kind = Kind::Param;
+    own.kids[0] = Node::new(Kind::Type, changed.name(), vec![]).at(own.span);
+    own.kids[0].ty.set(changed);
+    // `type Item = &'a mut T;`
+    let elem = list.element().map_or(list, Ty::target);
+    let place = Ty::Ref(Ty::Vec(elem.leak()).leak(), true);
+    let ty = Node::new(Kind::Type, place.name(), vec![]).at(f.kids[1].span);
+    ty.ty.set(place);
+    f.kids[1] = ty;
+    f.val = CHANGED.to_string();
+    Some(f)
+}
+
+/// What the function is called that lends what `for x in &mut value` goes through.
+pub(crate) const CHANGED: &str = "into_iter_mut";
+
 impl Parser {
     /// The functions of an `impl IntoIterator for owner`. A loop looks at a list, whether that
     /// is lent to it or not, so one `into_iter` that looks at `self` is enough. What a loop
@@ -58,7 +103,7 @@ impl Parser {
         items: Vec<Node>,
     ) -> R<Vec<Node>> {
         if changes {
-            return Ok(Vec::new());
+            return Ok(items.into_iter().filter_map(changed_in_place).collect());
         }
         let mut out = Vec::with_capacity(items.len());
         for mut f in items {
@@ -99,6 +144,7 @@ impl Parser {
                 out.push(f);
                 continue;
             }
+            let hands_on = hands_on(&f);
             f.val = name_of(from);
             if let Some(ty) = f.kids[0].kids.first().map(|p| &p.kids[0]) {
                 // What it is made of is handed over.
@@ -113,13 +159,20 @@ impl Parser {
             let full = format!("{owner}::{}", f.val);
             match self.conversions.get(&full) {
                 None => {
+                    if hands_on {
+                        self.handing.push(full.clone());
+                    }
                     self.conversions.insert(full, f.clone());
                     out.push(f);
                 }
-                Some(first)
-                    if meaning(first)
-                        .zip(meaning(&f))
-                        .is_some_and(|(a, b)| a.same_tree(&b)) => {}
+                Some(first) if hands_on || sense(first).same_tree(&sense(&f)) => {}
+                Some(_) if self.handing.contains(&full) => {
+                    // `Name::from(text.as_str())`: the other one says how it is made.
+                    self.superseded.push(full.clone());
+                    self.handing.retain(|name| *name != full);
+                    self.conversions.insert(full, f.clone());
+                    out.push(f);
+                }
                 Some(_) => {
                     let msg = format!("two ways to make a `{owner}` of a `{}`: a `&str` and a `String` are one type here, so only one `From` can be there for them", from.name());
                     return self.err("E0103", msg);

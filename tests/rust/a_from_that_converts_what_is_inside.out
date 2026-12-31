@@ -1,0 +1,9 @@
+Bool(true)
+Num(1.5)
+Num(3.0)
+Str("a")
+Arr([Num(1.0), Num(2.0)])
+Arr([Str("x"), Str("y")])
+Num(2.5)
+Null
+Str("z")

@@ -47,6 +47,8 @@ pub(super) struct Bounds {
     pub(super) converts: bool,
     /// Whether it is an iterator, whose values are taken one after the other.
     pub(super) is_iterator: bool,
+    /// The type of what it can be looked for by, `Q` of `K: Borrow<Q>`.
+    pub(super) seen_as: Option<Ty>,
 }
 
 impl Bounds {
@@ -71,7 +73,14 @@ const OF_RUST: [&str; 19] = [
 
 /// Traits of Rust that every type has here, or that say nothing. One that is not among them
 /// is a trait of the program.
-const EVERY_TYPE: [&str; 40] = [
+const EVERY_TYPE: [&str; 46] = [
+    // How a value is written is asked where it is, by `{:x}`.
+    "Binary",
+    "Octal",
+    "LowerHex",
+    "UpperHex",
+    "LowerExp",
+    "UpperExp",
     "Clone",
     "Copy",
     "PartialEq",
@@ -133,7 +142,7 @@ const CALCULATES: [&str; 13] = [
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
-const UNKNOWN: [&str; 1] = ["Hash"];
+const UNKNOWN: [&str; 1] = ["BuildHasher"];
 
 /// Functions for a text that take that of the input when they are given none.
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
@@ -280,7 +289,7 @@ fn type_before(before: &[Token]) -> Option<String> {
 }
 
 /// Whether the type that goes on after a `[` says how many elements it has.
-fn has_length(rest: &[Token]) -> bool {
+pub(super) fn has_length(rest: &[Token]) -> bool {
     let mut depth = 0;
     for tok in rest {
         match tok.t {
@@ -517,7 +526,14 @@ fn hands_on(n: &mut Node, out: &str) {
 /// Reads what a function for `Display` asks `f` about the placeholder, `f.width()` and the like,
 /// as questions to the variable `asked`. False when it asks nothing.
 fn asks_for(n: &mut Node, out: &str, asked: &str) -> bool {
-    const KNOWN: [&str; 5] = [".width", ".precision", ".fill", ".sign_plus", ".alternate"];
+    const KNOWN: [&str; 6] = [
+        ".width",
+        ".precision",
+        ".fill",
+        ".sign_plus",
+        ".alternate",
+        ".sign_aware_zero_pad",
+    ];
     let mut asks = false;
     for kid in &mut n.kids {
         asks |= asks_for(kid, out, asked);
@@ -528,7 +544,19 @@ fn asks_for(n: &mut Node, out: &str, asked: &str) -> bool {
         n.kids[0].val = asked.to_string();
         return true;
     }
+    // `self.0.fmt(f)`: the other value gets what the placeholder says.
+    if is_of_it && n.val == ".write_shown" && n.kids.len() == 2 {
+        let text = &mut n.kids[1];
+        if text.kind == Kind::Call && text.val == ".to_string" && text.kids.len() == 1 {
+            let value = text.kids.swap_remove(0);
+            n.kids[1] = super::habits::looked_at(value);
+            n.val = ".write_value".to_string();
+        }
+    }
     let count = match n.val.as_str() {
+        ".pad_integral" => 4,
+        ".write_value" => 2,
+        name if name.starts_with(".write_as_") => 2,
         ".pad_text" | ".debug_struct" | ".debug_tuple" | ".write_debug" => 2,
         ".debug_list" | ".debug_map" => 1,
         // It is written like a map.
@@ -570,11 +598,16 @@ fn written(mut block: Node, out: &str, is_last: bool) -> Node {
 
 /// A statement with its blocks changed.
 fn inside(mut s: Node, out: &str, is_last: bool) -> Node {
+    let kind = s.kind;
     s.kids = mem::take(&mut s.kids)
         .into_iter()
         .map(|k| match k.kind {
             Kind::Block => written(k, out, is_last),
             Kind::Arm | Kind::If | Kind::Labeled | Kind::While => inside(k, out, is_last),
+            // `let Some(x) = first else { return f.pad("none") };`
+            Kind::Match if matches!(kind, Kind::Let | Kind::LetMut | Kind::LetTuple) => {
+                inside(k, out, false)
+            }
             _ => k,
         })
         .collect();
@@ -617,6 +650,7 @@ impl Parser {
             (false, false, false, false);
         let mut function = 0;
         let mut counts = false;
+        let mut has_from = false;
         let mut constants = Vec::new();
         // `type Number = f64;`
         let named = |w: &[Token]| match (&w[0].t, &w[1].t) {
@@ -659,6 +693,13 @@ impl Parser {
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
                     "clone" => self.keeps_stars |= is_of_what_is_behind(&self.toks[..i]),
+                    w if w.ends_with("From") => has_from = true,
+                    w if w.ends_with("Deref") => self.beside.leads = true,
+                    // `hasher.write_u32(n)`
+                    w if w.contains(".write_") => {
+                        let last = w.rsplit('.').next().unwrap_or(w);
+                        self.written_parts.push(last.to_string());
+                    }
                     w if handles::is_cell(w) => {
                         self.has_cells = true;
                         self.keeps_stars |= handles::is_hint(w);
@@ -678,10 +719,15 @@ impl Parser {
                         self.toks.get(i + 6).map(|t| &t.t),
                     ) {
                         self.beside.says(own);
+                        has_from |= own.starts_with("from_");
                     }
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
+                        if super::hashing::takes_any_range(&self.toks[i..]) {
+                            self.bounded.push(own.to_string());
+                        }
                         self.beside.next |= own == "next";
+                        self.beside.leads |= own == "deref";
                         if self.toks.get(i + 2).is_some_and(|t| t.t == T::Lt) {
                             self.beside.typed.push(own.to_string());
                         }
@@ -724,6 +770,15 @@ impl Parser {
         self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
+        if self.beside.leads {
+            self.beside.has_lead();
+            self.cloned = super::leads::cloned(&self.toks);
+            self.lent_there = super::leads::lent_there(&self.toks);
+        }
+        if has_from {
+            let made = super::by_argument::made_types(&self.toks);
+            self.beside.has_made(made);
+        }
         self.read_numbers(&constants);
         self.read_constants(&constants);
         if !self.beside.library {
@@ -790,7 +845,7 @@ impl Parser {
         }
         self.err(
             "E0002",
-            format!("`{name}` cannot be written for a type; every type can be compared, ordered, cloned, hashed and printed with `{{:?}}`, and functions of its own stand in `impl Type {{ .. }}`"),
+            format!("`{name}` cannot be written for a type, since a `HashMap` here has the hasher of the library; make the hasher where it is used, as in `let mut hasher = Fnv::default();`"),
         )
     }
 
@@ -1075,10 +1130,12 @@ impl Parser {
                     self.bump()?;
                 }
                 if !self.skip_lifetime()? {
-                    let number = self.number_arg()?;
-                    let ty = match number {
-                        Some(number) => number,
-                        None => super::habits::kept(self.type_value()?),
+                    let ty = match self.list_of_any_length()? {
+                        Some(list) => list,
+                        None => match self.number_arg()? {
+                            Some(number) => number,
+                            None => super::habits::kept(self.type_value()?),
+                        },
                     };
                     match of {
                         Some(name) => said.push(crate::projected::said(&name, ty)),
@@ -1106,9 +1163,26 @@ impl Parser {
             ("Into", [ty]) => Some(*ty),
             // What a program writes to is a string or, far more often, its output.
             ("Write", []) if path.contains("fmt") || self.streams.is_text => Some(Ty::String),
+            ("Borrow", [of]) => {
+                found.seen_as = Some(*of);
+                None
+            }
+            // Whatever hasher there is, a type tells it the same.
+            ("Hasher", []) if self.in_hash => Some(Ty::named("DefaultHasher")),
+            ("Hasher", []) => {
+                let msg = "a function for any `Hasher` cannot be written here, only the `hash` of an `impl Hash`; write it for the type of the hasher, as in `state: &mut DefaultHasher`";
+                return self.err("E0005", msg.to_string());
+            }
+            ("RangeBounds", [of]) => {
+                let end = Ty::with_args("Bound", &[*of]);
+                Ty::tuple(&[end, end])
+            }
             // `Box<dyn Error>`
             ("Error", []) => Some(ERROR),
             ("AsRef", [Ty::String]) => Some(STR_REF),
+            // `AsRef<[u8]>`: whatever is a list of them, or a text for its bytes.
+            ("AsRef", [Ty::Vec(elem)]) => Some(Ty::Slice(elem, false)),
+            ("AsMut", [Ty::Vec(elem)]) => Some(Ty::Slice(elem, true)),
             ("AsRef", [path @ Ty::Named(of, _)]) if of.rsplit("::").next() == Some("Path") => {
                 Some(Ty::Ref(path.leak(), false))
             }
@@ -1176,6 +1250,7 @@ impl Parser {
         let mut p = Parser::new(rest[at + 1..].to_vec(), self.file);
         p.aliases = self.aliases.clone();
         self.lend_what_is_known(&mut p);
+        p.in_hash = self.in_hash;
         let found = p.bounds_of_params();
         self.lend_what_is_known(&mut p);
         found
@@ -1218,6 +1293,16 @@ impl Parser {
             let mut bounds = p.bounds()?;
             // `E: Error` says no more than that there is a text for it.
             bounds.ty = bounds.ty.filter(|t| *t != ERROR);
+            // `String: Borrow<Q>`
+            if let (Some(Ty::Named(seen, [])), false) =
+                (bounds.seen_as, matches!(of, Ty::Named(_, [])))
+            {
+                let is = Bounds {
+                    ty: Some(of),
+                    ..Bounds::default()
+                };
+                found.push((seen.to_string(), is));
+            }
             if let Ty::Named(name, []) = of {
                 found.push((name.to_string(), bounds));
             }

@@ -254,13 +254,28 @@ impl<'s> Checker<'s> {
         n: &'a Node,
         name: &str,
         first: &Looked,
+        want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Option<Ty>> {
         if !matches!(name, "sum" | "product") || n.kids.len() != 1 {
             return None;
         }
-        let of = own_type(cx.resolve(cx.resolve(first.ty).element()?))?;
-        let callee = self.own_callee(format!("{of}::{name}"))?;
+        let list = cx.resolve(first.ty);
+        let elem = cx.resolve(list.element()?);
+        // `impl Sum<&Line> for Cents`: what the total is says who makes it.
+        let wanted = want.and_then(|t| own_type(cx.resolve(t)));
+        let wanted = wanted.filter(|w| Some(*w) != own_type(elem));
+        if let Some(full) = wanted.and_then(|w| {
+            let base = format!("{w}::{name}");
+            let several = self.sigs.told_apart(&base, 0, list).map(str::to_string);
+            several.or_else(|| self.sigs.function(&base).map(|_| base))
+        }) {
+            let callee = self.own_callee(full)?;
+            return Some(self.call_function(n, name, callee, Some(first.clone()), None, cx));
+        }
+        let base = format!("{}::{name}", own_type(elem)?);
+        let several = self.sigs.told_apart(&base, 0, list).map(str::to_string);
+        let callee = self.own_callee(several.unwrap_or(base))?;
         Some(self.call_function(n, name, callee, Some(first.clone()), None, cx))
     }
 
@@ -284,7 +299,7 @@ impl<'s> Checker<'s> {
 
     /// Whether the place that the current node is, or a part of it, is changed by what is
     /// around it.
-    fn is_changed_here(&self, n: &Node, cx: &Cx<'_>) -> bool {
+    pub(super) fn is_changed_here(&self, n: &Node, cx: &Cx<'_>) -> bool {
         let mut around = Vec::new();
         let mut at = cx.f;
         for (_, i) in &cx.path {
@@ -320,7 +335,7 @@ impl<'s> Checker<'s> {
 
     /// Whether a function called after a dot with `count` arguments can change the first of
     /// them. The type of that is not known yet, so any function of the name counts.
-    fn changes_receiver(&self, name: &str, count: usize, of: Option<Ty>) -> bool {
+    pub(super) fn changes_receiver(&self, name: &str, count: usize, of: Option<Ty>) -> bool {
         const LISTS: [&str; 9] = [
             "vec",
             "string",
