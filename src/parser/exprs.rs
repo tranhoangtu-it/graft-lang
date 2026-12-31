@@ -61,6 +61,10 @@ const NO_LENGTH: &str =
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
 
+fn is_number(ty: Ty) -> bool {
+    ty.is_whole() || ty.has_point() || ty.is_wide() || ty == Ty::Char
+}
+
 /// Whether a function gives what its type begins with: `Default::default`.
 fn gives_empty(n: &Node) -> bool {
     let body = n.kids.last().and_then(|body| body.kids.last());
@@ -212,6 +216,14 @@ impl Parser {
                 let span = self.span(start, target.span.end);
                 Ok(Node::new(Kind::Ref, val, vec![target]).at(span))
             }
+            // `&&*x` looks at what looks at it, which says no more than one of them.
+            T::AndAnd => {
+                self.bump()?;
+                self.eat(&T::Mut)?;
+                let target = self.unary()?;
+                let span = self.span(start, target.span.end);
+                Ok(Node::new(Kind::Ref, "&", vec![target]).at(span))
+            }
             T::Star => self.star(start),
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
@@ -332,6 +344,7 @@ impl Parser {
                         },
                         _ => self.path("a field or a function")?,
                     };
+                    self.asks_for_text(&path)?;
                     let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
                         self.starts_over = starts_over;
@@ -390,7 +403,14 @@ impl Parser {
     /// `x as f64` is `to_f64(x)`.
     fn conversion(&mut self, value: Node) -> R<Node> {
         let is_object = match self.peek() {
-            T::Amp | T::LParen => true,
+            T::Amp | T::LParen | T::Fn => true,
+            // `Box::new(x) as _`: whatever its place calls for.
+            T::Ident(w) if w == "_" => {
+                self.bump()?;
+                return Ok(value);
+            }
+            // `type BoxError = Box<dyn Error>;`
+            T::Ident(w) if self.aliased(w, &[]).is_some_and(|ty| !is_number(ty)) => true,
             T::Ident(w) => {
                 let last = w.rsplit("::").next().unwrap_or(w);
                 let is_handle = matches!(last, "Box" | "Rc" | "Arc" | "Weak" | "arc" | "weak");
@@ -444,6 +464,10 @@ impl Parser {
         self.gives_to_option = around;
         self.starts_over = starts_over;
         let end = end?;
+        kids = match self.asked_for_type(name, kids, types) {
+            Ok(asked) => return Ok(asked.at(self.span(start, end))),
+            Err(kids) => kids,
+        };
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         let says_own = kids.len() == 1 && self.beside.says.iter().any(|s| s == name);
         if is_place && kids.len() == 1 && habits::only_looks(name) && !says_own {
@@ -470,7 +494,13 @@ impl Parser {
             let msg = "`lines` reads all there is at once, and `by_ref` says that something goes on after it; read the lines that are wanted one by one, `input.read_line(&mut line)?`, or give all lines a name, `let mut lines = input.lines();`, and take from them";
             return self.err("E0002", msg.to_string());
         }
-        let name = match kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) {
+        let is_asked = kids[0].kind == Kind::Var && self.is_asked(&kids[0].val);
+        if is_asked && habits::stops(name) {
+            let span = kids[0].span;
+            let it = kids.remove(0);
+            kids.insert(0, habits::call(".by_ref", vec![it]).at(span));
+        }
+        let name = match is_asked {
             true => habits::taking(name, kids.len()),
             false => name,
         };
@@ -664,6 +694,10 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "join" if is_thread => habits::call(".join", kids),
+            // That of an `OsString` can fail in Rust, as what follows says.
+            "into_string" if kids.len() == 1 && self.is_checked_next() => {
+                habits::call("ok::<string, string>", kids)
+            }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             // `chars.as_str()`: the text that is still to come. It is made here, so there is
             // nothing to be lent.
@@ -765,6 +799,23 @@ impl Parser {
         })
     }
 
+    /// Whether what comes next asks a `Result` how it went.
+    fn is_checked_next(&self) -> bool {
+        const ASKS: [&str; 8] = [
+            "unwrap",
+            "expect",
+            "ok",
+            "map",
+            "map_err",
+            "unwrap_or",
+            "unwrap_or_else",
+            "unwrap_or_default",
+        ];
+        *self.peek() == T::Question
+            || *self.peek() == T::Dot
+                && matches!(self.peek2(), T::Ident(w) if ASKS.contains(&w.as_str()))
+    }
+
     fn is_own_function(&self, name: &str) -> bool {
         self.functions.iter().any(|f| f == name)
     }
@@ -843,6 +894,15 @@ impl Parser {
             T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
+            // What is worked out while compiling is the same at any time.
+            T::Const if *self.peek2() == T::LBrace => {
+                self.bump()?;
+                let mut body = self.block()?;
+                return Ok(match body.kids.len() {
+                    1 if crate::ast::is_value(&body.kids[0]) => body.kids.swap_remove(0),
+                    _ => self.block_as_value(body),
+                });
+            }
             // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
             T::LBrace if !self.header => {
                 let body = self.block()?;
@@ -1069,6 +1129,9 @@ impl Parser {
             {
                 name = format!("{own}{rest}");
             }
+        }
+        if name.contains(['.', ':']) {
+            self.asks_for_text(&name)?;
         }
         let mut types = self.turbofish()?;
         // `Grid::new()` where `type Grid = Vec<Vec<char>>;`
@@ -1389,7 +1452,7 @@ impl Parser {
                     });
                     return Ok(());
                 }
-                inits.push(p.field_init()?);
+                inits.push(p.field_init(Some(&name))?);
                 Ok(())
             })
         })?;
@@ -1428,7 +1491,8 @@ impl Parser {
             .is_some_and(|t| t.t == T::RBracket)
     }
 
-    pub(super) fn field_init(&mut self) -> R<Node> {
+    /// `field: value` of a value of the type `owner`, if it is known which one.
+    pub(super) fn field_init(&mut self, owner: Option<&str>) -> R<Node> {
         if *self.peek() == T::DotDot {
             return self.err(
                 "E0002",
@@ -1453,9 +1517,17 @@ impl Parser {
         } else {
             Node::new(Kind::Var, field.clone(), vec![]).at(self.span(start, end))
         };
-        if value.kind == Kind::Call && value.val == "empty" && self.array_fields.contains(&field) {
-            return self.err("E0005", NO_LENGTH.to_string());
-        }
+        let is_empty = value.kind == Kind::Call && value.val == "empty";
+        let span = value.span;
+        let ty = owner.filter(|_| is_empty);
+        let value = match ty.and_then(|owner| self.type_of_field(owner, &field)) {
+            Some(Ty::Unit) => return self.err("E0005", NO_LENGTH.to_string()),
+            Some(ty) => super::entries::start(ty).map_or(value, |start| start.at(span)),
+            None if is_empty && self.array_fields.contains(&field) => {
+                return self.err("E0005", NO_LENGTH.to_string());
+            }
+            None => value,
+        };
         let end = value.span.end;
         Ok(Node::new(Kind::FieldInit, field, vec![value]).at(self.span(start, end)))
     }

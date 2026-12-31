@@ -374,6 +374,56 @@ fn try_fold_ok<T, A, E>(v: &[T], start: A, f: fn(A, &T) -> result<A, E>) -> resu
     ok(out)
 }
 
+fn try_fold_flow<T, A, B>(v: &[T], start: A, f: fn(A, &T) -> ControlFlow<B, A>) -> ControlFlow<B, A> {
+    let mut out = start;
+    for x in v {
+        match f(out, x) {
+            ControlFlow::Continue(next) => { out = next; }
+            ControlFlow::Break(why) => { return ControlFlow::Break(why); }
+        }
+    }
+    ControlFlow::Continue(out)
+}
+
+// The checker reads a call of `try_fold` or `try_for_each` by one of these, and puts the
+// function for what `f` gives there.
+fn try_fold_any<T, A, R>(v: &[T], start: A, f: fn(A, &T) -> R) -> R {
+    __start()
+}
+
+fn try_for_each_any<T, R>(v: &[T], f: fn(&T) -> R) -> R {
+    __start()
+}
+
+// Calls `f` for value after value as long as it says that all is well.
+fn try_for_each<T>(v: &[T], f: fn(&T) -> option<unit>) -> option<unit> {
+    for x in v {
+        if f(x).is_none() {
+            return none;
+        }
+    }
+    some(())
+}
+
+fn try_for_each_ok<T, E>(v: &[T], f: fn(&T) -> result<unit, E>) -> result<unit, E> {
+    for x in v {
+        match f(x) {
+            ok(_) => {}
+            err(why) => { return err(why); }
+        }
+    }
+    ok(())
+}
+
+fn try_for_each_flow<T, B>(v: &[T], f: fn(&T) -> ControlFlow<B, unit>) -> ControlFlow<B, unit> {
+    for x in v {
+        match f(x) {
+            ControlFlow::Continue(_) => {}
+            ControlFlow::Break(why) => { return ControlFlow::Break(why); }
+        }
+    }
+    ControlFlow::Continue(())
+}
 fn reduce<T>(v: &[T], f: fn(T, &T) -> T) -> option<T> {
     if len(v) == 0 {
         return none;

@@ -142,7 +142,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
     let list = list.clone();
     let at = free_name(args.iter());
     let is_whole = args[0].kids.len() == 1;
-    if is_counted && !matches!(name, "filter" | "skip" | "take" | "rev" | "step_by") {
+    let keeps_count = matches!(
+        name,
+        "filter" | "skip" | "take" | "rev" | "step_by" | "try_for_each"
+    );
+    if is_counted && !keeps_count {
         return Err(args);
     }
     let on_positions = |function: &str, more: Vec<Node>| {
@@ -189,6 +193,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
             let mut more = more;
             let change = by_position(more.swap_remove(0), &list, "&mut", is_counted, &at);
             on_positions(".for_each", vec![change])
+        }
+        ("try_for_each", 1) => {
+            let mut more = more;
+            let change = by_position(more.swap_remove(0), &list, "&mut", is_counted, &at);
+            on_positions(".try_for_each", vec![change])
         }
         ("find", 1) if !is_whole => lends(on_positions(".find", by(more))),
         ("next", 0) if !is_whole => lends(on_positions(".first", more)),

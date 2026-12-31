@@ -151,6 +151,11 @@ pub(super) fn taking(name: &str, count: usize) -> &str {
     }
 }
 
+/// Whether a function goes through values up to the one that stops it, and leaves the rest.
+pub(super) fn stops(name: &str) -> bool {
+    matches!(name, "try_fold" | "try_for_each")
+}
+
 /// `.greatest().unwrap()` is `.max()`.
 pub(super) fn without_option(n: &Node) -> Option<&'static str> {
     let mut known = OF_SOME.iter();
@@ -339,6 +344,9 @@ pub(super) fn is_iterator(name: &str) -> bool {
 /// `std::mem::size_of::<T>()` for a type whose size is the same everywhere: that number. How a
 /// type of the program lies in memory is not as in Rust.
 pub(super) fn size_of(name: &str, types: &[Ty]) -> Option<Node> {
+    if let ("TypeId::of" | "any::TypeId::of" | "std::any::TypeId::of", [ty]) = (name, types) {
+        return Some(call(&format!("type_id::<{}>", ty.name()), vec![]));
+    }
     if !matches!(
         short(name),
         "size_of" | "mem::size_of" | "std::mem::size_of"
@@ -416,6 +424,9 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
+        "cmp::Ordering::Less" => named("Ordering::Less"),
+        "cmp::Ordering::Equal" => named("Ordering::Equal"),
+        "cmp::Ordering::Greater" => named("Ordering::Greater"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => named("u64::BITS"),
         "process::ExitCode::SUCCESS" => named("ExitCode::SUCCESS"),
         "process::ExitCode::FAILURE" => named("ExitCode::FAILURE"),
@@ -546,8 +557,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         };
         match made {
             Some(made) => return Ok(made),
-            // `Default::default()`, a whole number or a type of the program: read further on.
-            None if last == "default" => {}
+            // `Default::default()`, a whole number or a type of the program: read further on, and
+            // so are others that begin with nothing.
+            None if last == "default" || args.is_empty() => {}
             None => return Err(args),
         }
     }
@@ -639,7 +651,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("iter", "repeat" | "repeat_with" | "from_fn", 1) => {
             return Ok(call(&format!("std::iter::{last}"), args));
         }
-        ("Default" | "default::Default", "default", 0) => "empty",
+        ("Default" | "default::Default" | "Box" | "Rc", "default", 0) => "empty",
         ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
         | ("Box" | "Rc", "from", 1) => ".into",
         ("Box" | "Rc", "new", 1) => return Ok(args.swap_remove(0)),
@@ -667,7 +679,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             args.insert(0, first);
             return Ok(method(last, args, &[]));
         }
-        ("mem", "replace", 2) | ("mem", "take" | "drop", 1) => last,
+        ("mem", "replace", 2) | ("mem", "take" | "drop" | "forget", 1) => last,
         ("cmp", "max_by", 3) => "std::max_of_by",
         ("cmp", "min_by", 3) => "std::min_of_by",
         ("cmp", "max_by_key", 3) => "std::max_of_by_key",
@@ -699,6 +711,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             }
         }
         ("env", "args", 0) => "all_args",
+        ("Any" | "any::Any", "type_id", 1) => "type_id_of",
         (of, ..) if LIBRARY_TYPES.contains(&of) => return Ok(call(name, args)),
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
@@ -840,6 +853,18 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     if count == 1 && SAYS_NOTHING.contains(&name) {
         return args.swap_remove(0);
     }
+    // Whether all went well is not asked where nothing but writing is done.
+    let name = match name {
+        "try_for_each" if count == 2 => {
+            let (each, how) = match super::traits::only_writes(args.remove(1)) {
+                (each, true) => (each, "for_each"),
+                (each, false) => (each, name),
+            };
+            args.push(each);
+            how
+        }
+        _ => name,
+    };
     args = match elements::method(name, args) {
         Ok(done) => return done,
         Err(args) => args,
@@ -1213,6 +1238,8 @@ pub(super) fn function_path(name: &str, types: &[Ty], says_kind: bool) -> Option
                 | "HashSet"
                 | "VecDeque"
                 | "PoisonError"
+                | "OsStr"
+                | "ffi::OsStr"
         )
         || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
@@ -1415,6 +1442,19 @@ pub(super) fn writes(n: &Node) -> bool {
         return n.kids[1..]
             .iter()
             .all(|arm| arm.kids.last().is_some_and(ends_so));
+    }
+    // Nothing asks what became of a `for_each` but `?` after a `try_for_each`.
+    if n.kind == Kind::Call && matches!(&*n.val, ".for_each" | ".change_each") {
+        let lambda = n.kids.last().filter(|f| f.kind == Kind::Lambda);
+        let mut ends = Vec::new();
+        if let Some(body) = lambda.and_then(|f| f.kids.last()) {
+            crate::ast::ends_of(body, &mut ends);
+        }
+        let value = |s: &&Node| match s.kind {
+            Kind::ExprStmt => writes(&s.kids[0]),
+            _ => writes(s),
+        };
+        return ends.iter().any(value);
     }
     let is_added = n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char;
     if n.kind == Kind::Call && is_added {
@@ -1947,7 +1987,7 @@ impl Parser {
                 T::Ident(w) => w.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')),
                 _ => None,
             };
-            method.is_some_and(|m| taking(m, 2) != m)
+            method.is_some_and(|m| taking(m, 2) != m || stops(m))
         };
         let rest = &self.toks[self.pos..];
         let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());

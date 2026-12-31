@@ -1,0 +1,8 @@
+Shared { value: 5 }
+2 1 [0, 7, 8]
+5 20
+Board { lanes: [Lane { cars: [], n: 0 }, Lane { cars: [3], n: 0 }], columns: [[], [], [], ["x"]], grid: [[0, 0, 0], [0, 0, 9]], pair: (0, [0, 0]), id: 0 }
+true false
+6
+105 20
+1

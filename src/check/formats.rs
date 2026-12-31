@@ -20,7 +20,12 @@ impl Checker<'_> {
         let mut parts = Vec::new();
         self.types_inside(ty, &mut parts);
         let has = |t: Ty| parts.contains(&t);
-        let is_text = |t: &Ty| matches!(t, Ty::Named("SocketAddr" | "IpAddr" | JSON_VALUE, _));
+        let is_text = |t: &Ty| {
+            matches!(
+                t,
+                Ty::Named("SocketAddr" | "IpAddr" | "std::Ipv4Addr" | JSON_VALUE, _)
+            )
+        };
         !(has(Ty::F64) && has(Ty::F32) || has(ERROR) || parts.iter().any(is_text))
     }
 

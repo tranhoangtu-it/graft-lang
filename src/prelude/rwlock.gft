@@ -49,12 +49,12 @@ fn write<T>(l: &rwlock<T>) -> result<write_guard<T>, poisoned<write_guard<T>>> {
     ok(__own(at))
 }
 
-fn try_read<T>(l: &rwlock<T>) -> result<read_guard<T>, string> {
-    if __try_shared(__word(l)) { ok(__own(__word(l))) } else { err("WouldBlock") }
+fn try_read<T>(l: &rwlock<T>) -> result<read_guard<T>, TryLockError<read_guard<T>>> {
+    if __try_shared(__word(l)) { ok(__own(__word(l))) } else { err(TryLockError::WouldBlock) }
 }
 
-fn try_write<T>(l: &rwlock<T>) -> result<write_guard<T>, string> {
-    if __exchange_if(__word(l), 0, -1) == 0 { ok(__own(__word(l))) } else { err("WouldBlock") }
+fn try_write<T>(l: &rwlock<T>) -> result<write_guard<T>, TryLockError<write_guard<T>>> {
+    if __exchange_if(__word(l), 0, -1) == 0 { ok(__own(__word(l))) } else { err(TryLockError::WouldBlock) }
 }
 
 // The value for its only owner.

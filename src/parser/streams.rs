@@ -72,6 +72,13 @@ pub(super) fn gives_outcome(n: &mut Node, is_last: bool) {
     match n.kind {
         Kind::Lambda => {}
         Kind::Return => n.kids.iter_mut().for_each(|k| gives_outcome(k, true)),
+        // `v.iter().try_for_each(|x| writeln!(out, "{x}"))`, which was read as a `for_each`.
+        Kind::Call if is_last && n.val == ".for_each" && super::habits::writes(n) => {
+            n.val = ".try_for_each".to_string();
+            if let Some(body) = n.kids.last_mut().and_then(|f| f.kids.last_mut()) {
+                says_so(body);
+            }
+        }
         Kind::Call if is_last => {
             if n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char {
                 // `out.write_char('>')`
@@ -101,6 +108,28 @@ pub(super) fn gives_outcome(n: &mut Node, is_last: bool) {
             }
         }
         _ => n.kids.iter_mut().for_each(|k| gives_outcome(k, false)),
+    }
+}
+
+/// Makes a block that only writes give what became of it, whatever way it takes.
+fn says_so(block: &mut Node) {
+    let span = block.span;
+    let done = || Node::new(Kind::Call, "ok", vec![]).at(span);
+    match block.kids.last_mut() {
+        Some(last) if matches!(last.kind, Kind::If | Kind::Match) => {
+            for way in &mut last.kids[1..] {
+                match way.kind {
+                    Kind::Arm => way.kids.last_mut().into_iter().for_each(says_so),
+                    _ => says_so(way),
+                }
+            }
+        }
+        Some(last) if last.kind == Kind::ExprStmt && super::habits::writes(&last.kids[0]) => {
+            let mut value = last.kids.swap_remove(0);
+            gives_outcome(&mut value, true);
+            *last = value;
+        }
+        _ => block.kids.push(done()),
     }
 }
 

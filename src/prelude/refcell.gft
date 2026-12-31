@@ -92,3 +92,28 @@ fn __show_refcell<T>(out: i64, c: &refcell<T>) -> i64 {
 fn default<T>() -> refcell<T> {
     refcell::new(empty())
 }
+
+fn replace_with<T>(c: &refcell<T>, make: fn(&mut T) -> T, __line: i64, __site: i64) -> T {
+    let at = __word(c);
+    if __peek(at) != 0 {
+        panic("already borrowed");
+    }
+    __poke(at, -1);
+    let mut before: T = __take_value(at + 16);
+    let next = make(&mut before);
+    __put_value(at + 16, next);
+    __poke(at, 0);
+    before
+}
+
+fn swap<T>(c: &refcell<T>, other: &refcell<T>, __line: i64, __site: i64) {
+    let at = __word(c);
+    let to = __word(other);
+    if at == to || __peek(at) != 0 || __peek(to) != 0 {
+        panic("already borrowed");
+    }
+    let first: T = __take_value(at + 16);
+    let second: T = __take_value(to + 16);
+    __put_value(at + 16, second);
+    __put_value(to + 16, first);
+}

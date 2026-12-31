@@ -1,0 +1,7 @@
+"a/c"
+["a", "b"]
+Ok("lib/x.so") true
+[CurDir, Normal("a")]
+Some("b.txt") None
+true
+Some("c") "a.b"

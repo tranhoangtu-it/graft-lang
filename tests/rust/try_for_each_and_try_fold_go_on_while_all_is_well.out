@@ -1,0 +1,15 @@
+[1,2,0=1; 1=2]
+ab
+c
+Ok(()) Err("big 5")
+Some(3) None Some(255)
+Ok(3) Err(ParseIntError { kind: InvalidDigit })
+Ok(3) Err(ParseIntError { kind: Empty })
+Err("big 3") 3
+Break(120)
+Break(4) true
+stopped at 4
+4
+None 1
+Ok("ab")
+None Some(4)

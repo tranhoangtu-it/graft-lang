@@ -203,6 +203,8 @@ pub(crate) const PHANTOM: &str = "std::PhantomData";
 /// The full name of the type of a JSON value. No program can declare one of that name;
 /// `Value` means it where the program has no type of its own called so.
 pub(crate) const JSON_VALUE: &str = "std::Value";
+/// The type of what says whether a loop goes on, and with what.
+pub(crate) const CONTROL_FLOW: &str = "std::ControlFlow";
 /// The type of an open file, which the compiler closes where its owner ends.
 pub(crate) const FILE: &str = "std::File";
 /// The type of the pipe into a child, which is closed in the same way.
@@ -221,7 +223,16 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 36] = [
+const GUARDED: [(&str, &[&str]); 42] = [
+    ("std::Component", &["Component", "path::Component"]),
+    ("std::Ipv4Addr", &["Ipv4Addr", "net::Ipv4Addr"]),
+    (
+        "std::AddrParseError",
+        &["AddrParseError", "net::AddrParseError"],
+    ),
+    ("std::TryLockError", &["TryLockError", "sync::TryLockError"]),
+    ("std::TypeId", &["TypeId", "any::TypeId"]),
+    (CONTROL_FLOW, &["ControlFlow", "ops::ControlFlow"]),
     (
         "std::DefaultHasher",
         &[

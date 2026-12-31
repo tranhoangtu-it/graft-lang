@@ -80,6 +80,7 @@ fn is_shared_by(word: &str) -> bool {
         "try_unwrap",
         "get_mut",
         "make_mut",
+        "as_ptr",
     ];
     let is_atomic = last.starts_with("Atomic") || word.contains("Atomic");
     matches!(
@@ -371,6 +372,7 @@ impl Parser {
             ("Condvar", []) => to("condvar"),
             ("Barrier", []) => to("barrier"),
             ("OnceLock" | "OnceCell", [_]) => to("once_lock"),
+            ("Once", []) => Some(Ty::with_args("once_lock", &[Ty::Unit])),
             ("Sender" | "SyncSender", [_]) => to("sender"),
             ("Receiver", [_]) => to("receiver"),
             ("JoinHandle" | "thread::JoinHandle", [_]) => to("joiner"),
@@ -419,7 +421,7 @@ impl Parser {
             "RwLock" => "rwlock",
             "Condvar" => "condvar",
             "Barrier" => "barrier",
-            "OnceLock" | "OnceCell" => "once_lock",
+            "OnceLock" | "OnceCell" | "Once" => "once_lock",
             "mpsc" | "thread" => owner,
             _ if atomic_kind(owner).is_some() => "atomic",
             _ => return Err(args),
@@ -431,6 +433,12 @@ impl Parser {
             ("arc", "new", 1) if args[0].kind == Kind::Lambda => {
                 let mut args = args;
                 args.swap_remove(0)
+            }
+            ("once_lock", "new", 0) if owner == "Once" => {
+                habits::call("once_lock::new::<unit>", args)
+            }
+            ("once_lock", "new" | "default", 0) if owner == "OnceCell" => {
+                habits::call("once_lock::new_cell", args)
             }
             (_, "default", 0) => habits::call(&format!("{own}::default"), args),
             ("arc", "clone", 1) => habits::call("clone", args),
@@ -449,15 +457,24 @@ impl Parser {
         let (owner, last) = inside(name).rsplit_once("::")?;
         let is_holder = matches!(
             owner,
-            "Arc" | "Rc" | "Box" | "RefCell" | "Cell" | "Mutex" | "RwLock"
+            "Arc"
+                | "Rc"
+                | "Box"
+                | "RefCell"
+                | "Cell"
+                | "Mutex"
+                | "RwLock"
+                | "Weak"
+                | "OnceCell"
+                | "OnceLock"
         );
         if !is_holder || self.declares(owner) {
             return None;
         }
-        let is_method = matches!(last, "get" | "take" | "into_inner");
+        let is_method = matches!(last, "get" | "take" | "into_inner" | "upgrade");
         let is_function = matches!(
             last,
-            "new" | "clone" | "strong_count" | "weak_count" | "downgrade"
+            "new" | "clone" | "strong_count" | "weak_count" | "downgrade" | "as_ptr"
         );
         if !is_method && !is_function {
             return None;

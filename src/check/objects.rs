@@ -9,8 +9,8 @@ use crate::patch::PatchOp;
 use crate::projected::{following, follows, plain, plain_trait, what_is_said};
 use crate::streams::{is_of_streams, BUF_READ, READ, WRITE};
 use crate::suggest::closest;
-use crate::traits::{NUMERIC, SELF};
-use crate::types::{Ty, BUILTIN_TYPES};
+use crate::traits::{ANY, NUMERIC, SELF};
+use crate::types::{Ty, BUILTIN_TYPES, ERROR};
 
 use super::context::{Cx, Promise};
 use super::types::Position;
@@ -42,6 +42,49 @@ fn listed(names: &[&str]) -> String {
         [] => String::new(),
         [one] => format!("`{one}`"),
         [before @ .., last] => format!("`{}` and `{last}`", before.join("`, `")),
+    }
+}
+
+/// Whether a text is a `String` in Rust and no `&str`, as far as it can be seen.
+fn is_own_text(n: &Node, cx: &Cx<'_>) -> bool {
+    match n.kind {
+        Kind::Call => {
+            const MAKES: [&str; 12] = [
+                "to_string",
+                "clone",
+                "format",
+                "concat",
+                "join",
+                "replace",
+                "repeat",
+                "to_upper",
+                "to_lower",
+                "to_uppercase",
+                "to_lowercase",
+                "read_input",
+            ];
+            let name = n.val.trim_start_matches('.');
+            MAKES.contains(&last_part(name))
+        }
+        // `a + "b"`, and `String::new()`
+        Kind::Binary => n.val == "+",
+        Kind::Str => n.val.is_empty(),
+        Kind::Var => {
+            let Some(var) = cx.lookup(&n.val) else {
+                return false;
+            };
+            match cx.vars[var].decl {
+                Some(decl) if matches!(decl.kind, Kind::Let | Kind::LetMut) => {
+                    decl.kids[0].val == "string" || is_own_text(&decl.kids[1], cx)
+                }
+                _ => {
+                    let params = cx.f.kids.first().filter(|p| p.kind == Kind::Params);
+                    let mut params = params.into_iter().flat_map(|p| &p.kids);
+                    params.any(|p| p.val == n.val && p.kids[0].val == "string")
+                }
+            }
+        }
+        _ => false,
     }
 }
 
@@ -118,9 +161,6 @@ impl Checker<'_> {
         let near = closest(name, &known).map(|near| near.name);
         let hint = match near {
             _ if is_type => format!("; `{name}` is a type and stands without `dyn`"),
-            _ if name == "Any" => {
-                "; what a value is cannot be asked later, so an `enum` holds one of several types and `match` tells which".to_string()
-            }
             Some(near) => format!("; did you mean `{near}`?"),
             None => self.no_module(name),
         };
@@ -218,6 +258,9 @@ impl Checker<'_> {
             self.error(cx, "E0514", n, msg, None);
             return true;
         }
+        if want == ANY && !self.can_be_asked(n, got, cx) {
+            return true;
+        }
         let first = self
             .sigs
             .dispatched(want)
@@ -246,6 +289,40 @@ impl Checker<'_> {
             self.error(cx, lack.code, n, lack.msg, lack.fix);
         }
         true
+    }
+
+    /// Whether it is known here what a value that becomes a `dyn Any` is in Rust, where a `&str`
+    /// is no `String` and a number without a kind an `i32`.
+    fn can_be_asked(&mut self, n: &Node, got: Ty, cx: &mut Cx<'_>) -> bool {
+        let value = if n.kind == Kind::Ref { &n.kids[0] } else { n };
+        let msg = match got {
+            ERROR => {
+                "what an error was made of is not kept, so it cannot be asked for; keep the errors in an `enum`, and `match` tells which one it is"
+            }
+            Ty::String if !is_own_text(value, cx) => {
+                "a `&str` and a `String` are of one type here, and in Rust it matters which one this is; make a `String` of it, `text.to_string()`, and ask for that"
+            }
+            _ => {
+                let i32 = super::rust_kinds::I32;
+                let is_open = |t: Ty| matches!(t, Ty::Unkinded(_));
+                let is_held = |cx: &Cx<'_>| {
+                    let mut held = cx.vars.iter().filter_map(|v| v.ty);
+                    held.any(|t| cx.resolve(t).any(&mut |t| is_open(t) && got.any(&mut |g| g == t)))
+                };
+                let has_open = got.any(&mut |t| is_open(t));
+                if has_open && !is_held(cx) {
+                    let kinded = got.map(&mut |t| is_open(t).then_some(i32));
+                    cx.unify(got, kinded);
+                    return true;
+                }
+                if !has_open && !(got.any(&mut |t| t == Ty::I64) && is_open_number(value, cx)) {
+                    return true;
+                }
+                "of which kind this number is decides what a `dyn Any` is; say it where it gets a name, as in `let n: i32 = 5;`"
+            }
+        };
+        self.error(cx, "E0210", n, msg.to_string(), None);
+        false
     }
 
     /// Whether a type has the trait `of`, or what it lacks.
@@ -285,7 +362,8 @@ impl Checker<'_> {
         let mut known = known.into_iter().flat_map(|t| self.sigs.lineage(t));
         // Every type has those.
         let is_it = |t: Ty, cx: &mut Cx<'_>| cx.unify(plain_trait(t), plain_trait(of));
-        if known.any(|t| is_it(t, cx)) || matches!(of, Ty::Dyn("Display" | "Debug", _)) {
+        let has_every = matches!(of, Ty::Dyn("Display" | "Debug", _) | ANY);
+        if known.any(|t| is_it(t, cx)) || has_every {
             return Ok(());
         }
         let Ty::Dyn(name, _) = of else {

@@ -56,7 +56,10 @@ fn said_by(spec: &Spec, given: &Given) -> i64 {
 
 /// Types of the library whose text is the same inside of other values, as in Rust.
 fn is_always_text(name: &str) -> bool {
-    matches!(name, JSON_VALUE | "std::Duration" | "std::DateTime")
+    matches!(
+        name,
+        JSON_VALUE | "std::Duration" | "std::DateTime" | "std::Ipv4Addr"
+    )
 }
 
 /// How a variant is written for a reader. Those of the library look as in Rust.

@@ -1,0 +1,90 @@
+// `Ipv4Addr` of Rust.
+struct Ipv4Addr {
+    bits: u32,
+}
+
+struct AddrParseError {
+    what: string,
+}
+
+fn Ipv4Addr::new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
+    Ipv4Addr { bits: u32::from_be_bytes([a, b, c, d]) }
+}
+
+fn Ipv4Addr::from(bits: u32) -> Ipv4Addr {
+    Ipv4Addr { bits }
+}
+
+fn Ipv4Addr::from_bits(bits: u32) -> Ipv4Addr {
+    Ipv4Addr { bits }
+}
+
+fn Ipv4Addr::to_bits(a: &Ipv4Addr) -> u32 {
+    a.bits
+}
+
+fn Ipv4Addr::octets(a: &Ipv4Addr) -> vec<u8> {
+    u32::to_be_bytes(a.bits)
+}
+
+// Four numbers up to 255 with a point between them, none with a zero before it.
+fn Ipv4Addr::from_str(text: &string) -> result<Ipv4Addr, AddrParseError> {
+    let parts = text.split(".");
+    let mut bits = 0;
+    let mut is_fine = len(parts) == 4;
+    for part in parts {
+        let mut n = 0;
+        for b in part.bytes() {
+            let digit = to_i64(b) - 48;
+            if digit < 0 || digit > 9 {
+                is_fine = false;
+            }
+            n = n * 10 + digit;
+        }
+        if len(part) == 0 || len(part) > 3 || n > 255 || len(part) > 1 && part[0] == '0' {
+            is_fine = false;
+        }
+        bits = (bits << 8) + n;
+    }
+    if is_fine { ok(Ipv4Addr { bits: to_u32(bits) }) } else { err(AddrParseError { what: "Ipv4" }) }
+}
+
+fn Ipv4Addr::to_string(a: &Ipv4Addr) -> string {
+    let o = Ipv4Addr::octets(a);
+    "{o[0]}.{o[1]}.{o[2]}.{o[3]}"
+}
+
+fn Ipv4Addr::is_loopback(a: &Ipv4Addr) -> bool {
+    Ipv4Addr::octets(a)[0] == 127
+}
+
+fn Ipv4Addr::is_private(a: &Ipv4Addr) -> bool {
+    let o = Ipv4Addr::octets(a);
+    o[0] == 10 || o[0] == 172 && o[1] >= 16 && o[1] < 32 || o[0] == 192 && o[1] == 168
+}
+
+fn Ipv4Addr::is_link_local(a: &Ipv4Addr) -> bool {
+    let o = Ipv4Addr::octets(a);
+    o[0] == 169 && o[1] == 254
+}
+
+fn Ipv4Addr::is_multicast(a: &Ipv4Addr) -> bool {
+    let first = Ipv4Addr::octets(a)[0];
+    first >= 224 && first < 240
+}
+
+fn Ipv4Addr::is_unspecified(a: &Ipv4Addr) -> bool {
+    a.bits == 0
+}
+
+fn Ipv4Addr::is_broadcast(a: &Ipv4Addr) -> bool {
+    a.bits == 4294967295
+}
+
+fn AddrParseError::to_string(e: &AddrParseError) -> string {
+    "invalid IPv4 address syntax"
+}
+
+fn AddrParseError::debug_text(e: &AddrParseError) -> string {
+    "AddrParseError({e.what})"
+}

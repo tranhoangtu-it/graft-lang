@@ -192,6 +192,59 @@ pub(super) fn note_lasts(n: &mut Node) {
             .with_comments(comments);
     }
 }
+/// `*(if left { &mut a } else { &mut b }) += 1` as the assignment in each of the ways. `None` when
+/// a way ends in something else, or when it shows that the value is worked out later than in Rust.
+fn assign_to_chosen(mut chosen: Node, op: &str, value: &Node, span: Span) -> Option<Node> {
+    fn in_block(block: &mut Node, op: &str, value: &Node, span: Span) -> Option<()> {
+        let end = block.kids.pop()?;
+        let made = match end.kind {
+            Kind::If | Kind::Match => in_ways(end, op, value, span)?,
+            Kind::Ref if end.val == "&mut" => {
+                let place = end.kids.into_iter().next()?;
+                match place.kind {
+                    Kind::Var => {
+                        let name = place.val.clone();
+                        let value = match op {
+                            "" => value.clone(),
+                            _ => Node::new(Kind::Binary, op, vec![place, value.clone()]).at(span),
+                        };
+                        Node::new(Kind::Assign, name, vec![value]).at(span)
+                    }
+                    Kind::Field | Kind::Index | Kind::Call => {
+                        Node::new(Kind::AssignIndex, op, vec![place, value.clone()]).at(span)
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        block.kids.push(made);
+        Some(())
+    }
+    fn in_ways(mut n: Node, op: &str, value: &Node, span: Span) -> Option<Node> {
+        if n.kind == Kind::If && n.kids.len() < 3 {
+            return None;
+        }
+        for way in &mut n.kids[1..] {
+            match way.kind {
+                Kind::Arm => in_block(way.kids.last_mut()?, op, value, span)?,
+                Kind::Block => in_block(way, op, value, span)?,
+                _ => {
+                    let inner = std::mem::replace(way, Node::new(Kind::Block, "", vec![]));
+                    *way = in_ways(inner, op, value, span)?;
+                }
+            }
+        }
+        Some(n.at(span))
+    }
+    let acts = crate::template::acts;
+    if acts(value) && chosen.kids[..1].iter().any(acts) {
+        return None;
+    }
+    chosen = in_ways(chosen, op, value, span)?;
+    Some(chosen)
+}
+
 impl Parser {
     /// `lent_if` for a value that was read just now.
     fn lent_if(&self, lends: Option<bool>, value: Node) -> R<Node> {
@@ -478,6 +531,17 @@ impl Parser {
             }
             _ => vec![&target],
         };
+        let is_chosen = matches!(target.kind, Kind::If | Kind::Match) && is_there;
+        if is_chosen {
+            self.bump()?;
+            let value = habits::looked_at(self.ranged()?);
+            let span = self.span(start, value.span.end);
+            if let Some(chosen) = assign_to_chosen(target, op, &value, span) {
+                return Ok(chosen);
+            }
+            let msg = "which place gets this value is chosen here; work the value out first, `let value = ..;`, and let each way end in a `&mut`";
+            return self.err("E0002", msg.to_string());
+        }
         if !places.into_iter().all(is_place) {
             return self.err(
                 "E0002",

@@ -1,0 +1,35 @@
+// Functions of `ControlFlow`.
+fn is_break<B, C>(f: &ControlFlow<B, C>) -> bool {
+    match f {
+        ControlFlow::Break(_) => true,
+        _ => false,
+    }
+}
+
+fn is_continue<B, C>(f: &ControlFlow<B, C>) -> bool {
+    match f {
+        ControlFlow::Continue(_) => true,
+        _ => false,
+    }
+}
+
+fn break_value<B, C>(f: ControlFlow<B, C>) -> option<B> {
+    match f {
+        ControlFlow::Break(b) => some(b),
+        _ => none,
+    }
+}
+
+fn continue_value<B, C>(f: ControlFlow<B, C>) -> option<C> {
+    match f {
+        ControlFlow::Continue(c) => some(c),
+        _ => none,
+    }
+}
+
+fn map_break<B, C, T>(f: ControlFlow<B, C>, change: fn(B) -> T) -> ControlFlow<T, C> {
+    match f {
+        ControlFlow::Break(b) => ControlFlow::Break(change(b)),
+        ControlFlow::Continue(c) => ControlFlow::Continue(c),
+    }
+}

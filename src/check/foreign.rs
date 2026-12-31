@@ -144,7 +144,6 @@ pub(super) fn without(name: &str) -> Option<&'static str> {
     Some(match name {
         "iter_mut" => crate::parser::ONLY_THERE,
         "values_mut" => "the values of a map are changed in a loop: `for v in map.values_mut() { .. }`",
-        "try_for_each" => "write a `for` loop, which `?`, `break` and `return` leave",
         "size_hint" => "`len` says how many there are in a list",
         "downcast_ref" | "downcast_mut" | "downcast" => "a `Box<dyn Error>` keeps the texts of an error here and not what it was; return an `enum` of the errors, and `match` tells which one it is",
         "fuse" => "a list gives nothing more after its end, so it can be left out there",

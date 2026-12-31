@@ -821,6 +821,80 @@ fn __path_parts(path: &string) -> vec<string> {
     out
 }
 
+// How `{:?}` writes it: in quotes.
+fn PathBuf::debug_text(p: &PathBuf) -> string {
+    __own(__show_quoted(__word(""), __word(p.text)))
+}
+
+// A part of a path, as `path.components()` gives them.
+enum Component {
+    Prefix(string),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(string),
+}
+
+fn Component::as_os_str(c: &Component) -> string {
+    match c {
+        Component::Prefix(name) => clone(name),
+        Component::RootDir => __separator(),
+        Component::CurDir => ".",
+        Component::ParentDir => "..",
+        Component::Normal(name) => clone(name),
+    }
+}
+
+// Where each part of a path behind its root starts and ends. A `.` stands for something only
+// at the start.
+fn __spans_of(path: &string) -> vec<(i64, i64)> {
+    let mut out = [];
+    let root = __root_end(path);
+    let mut from = root;
+    let mut at = root;
+    while at <= len(path) {
+        if at == len(path) || __is_separator(path[at]) {
+            let is_dot = at - from == 1 && path[from] == '.';
+            if at > from && (!is_dot || from == 0) {
+                out.push((from, at));
+            }
+            from = at + 1;
+        }
+        at += 1;
+    }
+    out
+}
+
+fn PathBuf::components(p: &PathBuf) -> vec<Component> {
+    let mut out = [];
+    let prefix = __prefix_end(p.text);
+    if prefix > 0 {
+        out.push(Component::Prefix(p.text[0..prefix]));
+    }
+    if __root_end(p.text) > prefix {
+        out.push(Component::RootDir);
+    }
+    for (from, to) in __spans_of(p.text) {
+        let name = p.text[from..to];
+        out.push(if name == "." { Component::CurDir } else if name == ".." { Component::ParentDir } else { Component::Normal(name) });
+    }
+    out
+}
+
+// What is left of the path behind `base`.
+fn PathBuf::strip_prefix<P>(p: &PathBuf, base: &P) -> result<PathBuf, string> {
+    let base = to_string(base);
+    if !PathBuf::starts_with(p, base) {
+        return err("prefix not found");
+    }
+    let all = __spans_of(p.text);
+    let count = len(__spans_of(base));
+    if count >= len(all) {
+        return ok(PathBuf { text: "" });
+    }
+    ok(PathBuf { text: p.text[all[count].0..all[len(all) - 1].1] })
+}
+
 fn PathBuf::starts_with<P>(p: &PathBuf, start: &P) -> bool {
     let start = __path_parts(to_string(start));
     let all = __path_parts(p.text);

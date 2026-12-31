@@ -2,6 +2,7 @@
 //! next one that starts a line is read again: one precise error for each, and none that
 //! only follows from another.
 
+mod any;
 mod as_str;
 mod bounds;
 mod by_argument;
@@ -51,6 +52,7 @@ mod statics;
 mod stmts;
 mod streams;
 mod targets;
+mod thread_locals;
 mod traits;
 mod type_params;
 mod types;
@@ -434,11 +436,20 @@ fn parse_written(
         // `use shapes::area;` beside a variable `area`: that takes a closer look.
         if !errors.is_empty() && modules.is_none() && !is_alone {
             let mut again = lex_all(src, &mut Vec::new());
+            without_pointers(&mut again);
+            thread_locals::as_statics(&mut again);
             let found = modules::unwrap(&mut again, module, &beside.names, true);
             if let Ok(inside) = nested::flatten(&mut again, module, &found.tests, &beside.names) {
                 errors = finish_reading(&mut again);
                 (toks, modules) = (again, Some(inside));
             }
+        }
+    }
+    let mut gives_itself = Vec::new();
+    if errors.is_empty() && !beside.library {
+        match any::take_out(&mut toks) {
+            Ok(names) => gives_itself = names,
+            Err(wrong) => errors.push(wrong),
         }
     }
     if !errors.is_empty() {
@@ -448,6 +459,8 @@ fn parse_written(
     let around = beside.clone();
     let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
+    p.gives_itself = gives_itself;
+    p.asks_types = src.contains("TypeId");
     p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
     p.keeps_stars = beside.stars;
     p.counts_owners = src.contains("strong_count");
@@ -530,6 +543,17 @@ fn parse_written(
 }
 
 /// Brings what only Rust writes, such as modules and imports, into the form that is read here.
+/// Takes what declares nothing here out of the way.
+fn without_pointers(toks: &mut [Token]) {
+    // `*const T` declares nothing.
+    for at in 1..toks.len().saturating_sub(1) {
+        let is_pointer = toks[at].t == T::Const && toks[at - 1].t == T::Star;
+        if is_pointer && matches!(toks[at + 1].t, T::Ident(_)) {
+            toks[at].t = T::Mut;
+        }
+    }
+}
+
 /// The modules inside of the file `module` are what is left to do for its items.
 fn read_as_rust(
     toks: &mut Vec<Token>,
@@ -537,6 +561,11 @@ fn read_as_rust(
     others: &Arc<FarNames>,
     is_alone: bool,
 ) -> (Option<nested::Modules>, Vec<SyntaxError>) {
+    without_pointers(toks);
+    let errors = thread_locals::as_statics(toks);
+    if !errors.is_empty() {
+        return (None, errors);
+    }
     let found = modules::unwrap(toks, module, others, false);
     let mut inside = None;
     // Without its file nobody can tell what a path of an item leads to; it stays as it is.
@@ -629,7 +658,7 @@ pub(crate) fn parse_snippet_beside(cat: Category, src: &str, beside: &Beside) ->
         Category::Expr => p.expr(0)?,
         Category::Arm => p.arm()?,
         Category::Variant => p.commented(Parser::variant)?,
-        Category::FieldInit => p.field_init()?,
+        Category::FieldInit => p.field_init(None)?,
         Category::Pattern => p.pattern()?,
     };
     if *p.peek() != T::Eof {
@@ -857,6 +886,12 @@ struct Parser {
     converted: Vec<String>,
     /// Something is read of which only its use says the type, so that it matters what is said.
     asks_for_kinds: bool,
+    /// The functions of traits that gave a value as a `dyn Any`, see `any.rs`.
+    gives_itself: Vec<String>,
+    /// Whether the type that was read last has an array of a length that is not known here.
+    has_unknown_length: bool,
+    /// Whether the file says `TypeId`.
+    asks_types: bool,
     /// The structs with such a field, by name.
     sized: HashMap<String, lengths::Sized>,
     /// The variables with such a length that the function begins with.
@@ -1006,6 +1041,9 @@ impl Parser {
             converted: Vec::new(),
             told_here: Vec::new(),
             asks_for_kinds: false,
+            gives_itself: Vec::new(),
+            asks_types: false,
+            has_unknown_length: false,
             sized: HashMap::new(),
             asked: Vec::new(),
             told: HashMap::new(),
@@ -1073,6 +1111,8 @@ impl Parser {
             streams: mem::take(&mut self.streams),
             keeps_stars: self.keeps_stars,
             asks_for_kinds: self.asks_for_kinds,
+            gives_itself: mem::take(&mut self.gives_itself),
+            asks_types: self.asks_types,
             has_entries: self.has_entries,
             counts_owners: self.counts_owners,
             imported: mem::take(&mut self.imported),

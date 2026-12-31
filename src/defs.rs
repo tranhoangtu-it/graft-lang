@@ -1380,6 +1380,10 @@ impl Signatures {
         let Ty::Named(name, args) = ty else {
             return None;
         };
+        // These begin with nothing in them, whatever it will be.
+        if matches!(name, "weak" | "once_lock") {
+            return Some(intern(&format!("{LIBRARY}::{name}::default")));
+        }
         if let ("mutex" | "rwlock" | "refcell" | "cell" | "arc" | "atomic", [inner]) = (name, args)
         {
             let full = || intern(&format!("{LIBRARY}::{name}::default"));

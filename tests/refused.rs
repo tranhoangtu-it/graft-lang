@@ -673,3 +673,31 @@ fn traits_of_the_library_that_are_not_there_say_what_to_write() {
         assert!(first.message.contains(says), "{}: {src}", first.message);
     }
 }
+
+/// What a value of a `dyn Any` is cannot be told where Rust has two types for what is one here,
+/// and each thread would need a value of its own for `thread_local!`.
+#[test]
+fn a_type_that_is_not_known_is_not_asked_for() {
+    let show = "use std::any::Any;\nfn show(v: &dyn Any) -> bool { v.is::<i32>() }\n";
+    let main = |body: &str| format!("{show}fn main() {{ {body} }}\n");
+    let of_trait = "use std::any::Any;\ntrait S { fn as_any(&self) -> &dyn Any; }\nstruct A { inner: i32 }\nimpl S for A { fn as_any(&self) -> &dyn Any { &self.inner } }\nfn main() {}\n";
+    let of_error = "fn main() { let e: Box<dyn std::error::Error> = \"a\".into(); println!(\"{}\", e.downcast_ref::<std::num::ParseIntError>().is_some()); }\n";
+    let of_thread = "use std::cell::Cell;\nthread_local! { static A: Cell<i32> = Cell::new(0); }\nfn main() { std::thread::spawn(|| A.with(|a| a.set(1))).join().unwrap(); }\n";
+    let cases = [
+        (main("println!(\"{}\", show(&\"a\"));"), "E0210"),
+        (
+            main("let n = 5; let is = show(&n); let m: i64 = n; println!(\"{m} {is}\");"),
+            "E0210",
+        ),
+        (
+            main("let v: Box<dyn Any> = Box::new(5i32); println!(\"{}\", v.is::<&str>());"),
+            "E0005",
+        ),
+        (of_trait.to_string(), "E0005"),
+        (of_error.to_string(), "E0210"),
+        (of_thread.to_string(), "E0408"),
+    ];
+    for (src, code) in cases {
+        assert_eq!(diag_codes(&src), [code], "{src}");
+    }
+}

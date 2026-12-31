@@ -32,6 +32,57 @@ fn __one_by_one_try_fold_ok<T, A, E>(it: iter<T>, start: A, f: fn(A, &T) -> resu
     made
 }
 
+fn __one_by_one_try_fold_flow<T, A, B>(it: iter<T>, start: A, f: fn(A, &T) -> ControlFlow<B, A>) -> ControlFlow<B, A> {
+    let mut out = some(start);
+    let mut stopped: option<B> = none;
+    for x in it {
+        match f(out.take().unwrap(), &x) {
+            ControlFlow::Continue(next) => { out = some(next); }
+            ControlFlow::Break(why) => {
+                stopped = some(why);
+                break;
+            }
+        }
+    }
+    let made = match stopped {
+        some(why) => ControlFlow::Break(why),
+        none => ControlFlow::Continue(out.unwrap()),
+    };
+    made
+}
+
+fn __one_by_one_try_for_each<T>(it: iter<T>, f: fn(&T) -> option<unit>) -> option<unit> {
+    let mut out = some(());
+    for x in it {
+        out = f(&x);
+        if out.is_none() {
+            break;
+        }
+    }
+    out
+}
+
+fn __one_by_one_try_for_each_ok<T, E>(it: iter<T>, f: fn(&T) -> result<unit, E>) -> result<unit, E> {
+    let mut out: result<unit, E> = ok(());
+    for x in it {
+        out = f(&x);
+        if out.is_err() {
+            break;
+        }
+    }
+    out
+}
+
+fn __one_by_one_try_for_each_flow<T, B>(it: iter<T>, f: fn(&T) -> ControlFlow<B, unit>) -> ControlFlow<B, unit> {
+    let mut out: ControlFlow<B, unit> = ControlFlow::Continue(());
+    for x in it {
+        out = f(&x);
+        if out.is_break() {
+            break;
+        }
+    }
+    out
+}
 fn __one_by_one_reduce<T>(it: iter<T>, f: fn(T, &T) -> T) -> option<T> {
     let mut out: option<T> = none;
     for x in it {

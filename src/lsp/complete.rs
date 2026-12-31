@@ -22,11 +22,16 @@ use super::workspace::Proj;
 const MARK: &str = "__graft_c";
 
 /// Functions of the library that are there for what forms of Rust are read into.
-const INTERNAL: [&str; 9] = [
+const INTERNAL: [&str; 14] = [
     "place_of",
     "first_place",
     "last_place",
     "try_fold_ok",
+    "try_fold_flow",
+    "try_fold_any",
+    "try_for_each_ok",
+    "try_for_each_flow",
+    "try_for_each_any",
     "flatten_some",
     "flatten_ok",
     "zip_from",

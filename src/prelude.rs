@@ -46,6 +46,8 @@ const SHARED: &[(&str, &str)] = &[
     ("f64", include_str!("prelude/hyperbolic.gft")),
     ("f32", include_str!("prelude/f32.gft")),
     ("Ordering", include_str!("prelude/ordering.gft")),
+    ("", include_str!("prelude/any.gft")),
+    ("ControlFlow", include_str!("prelude/control_flow.gft")),
     ("option", include_str!("prelude/option.gft")),
     ("result", include_str!("prelude/result.gft")),
     ("vec", include_str!("prelude/vec.gft")),
@@ -105,6 +107,7 @@ const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/net.gft")),
     ("SocketAddr", include_str!("prelude/socket_addr.gft")),
     ("IpAddr", include_str!("prelude/ip_addr.gft")),
+    ("", include_str!("prelude/ipv4_addr.gft")),
     ("TcpListener", include_str!("prelude/tcp_listener.gft")),
     ("TcpStream", include_str!("prelude/tcp_stream.gft")),
     ("UdpSocket", include_str!("prelude/udp_socket.gft")),
@@ -197,7 +200,7 @@ fn lying(os: Os) -> impl Iterator<Item = (&'static str, &'static str, Option<Who
 /// Gives an item of the library its full name.
 fn in_library(mut item: Node, module: &str) -> Node {
     if item.kind == crate::ast::Kind::Trait {
-        if !item.val.starts_with(RESERVED_PREFIX) {
+        if !item.val.starts_with(RESERVED_PREFIX) && item.val != "Any" {
             item.val = format!("io::{}", item.val);
         }
     } else if !item.kind.is_type_item() {

@@ -719,6 +719,10 @@ impl<'a> Lowerer<'a> {
                 let elem = self.ty(a)?.element().unwrap_or(Ty::I64);
                 Ok(vec![Expr::Const(8 * self.layouts.stride(elem)? as i64)])
             }
+            "__type_id" => {
+                let elem = self.ty(a)?.element().unwrap_or(Ty::I64);
+                Ok(vec![Expr::Const(super::objects::number_of(elem))])
+            }
             "__owns" => {
                 let ty = self.ty(a)?;
                 let ty = ty.element().unwrap_or(ty);

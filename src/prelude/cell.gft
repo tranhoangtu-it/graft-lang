@@ -61,3 +61,16 @@ fn __show_cell<T>(out: i64, c: &cell<T>) -> i64 {
 fn default<T>() -> cell<T> {
     cell::new(empty())
 }
+
+fn swap<T>(c: &cell<T>, other: &cell<T>) {
+    let at = __word(c);
+    let to = __word(other);
+    let first: T = __take_value(at + 16);
+    let second: T = __take_value(to + 16);
+    __put_value(at + 16, second);
+    __put_value(to + 16, first);
+}
+
+fn update<T>(c: &cell<T>, f: fn(T) -> T) {
+    set(c, f(get(c)));
+}

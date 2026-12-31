@@ -7,7 +7,7 @@ use std::mem;
 
 use crate::ast::{is_value, Kind, Node, Span};
 use crate::lexer::{Token, T};
-use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
+use crate::traits::{ANY, DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
 use super::scopes::end_of_header;
@@ -43,6 +43,8 @@ pub(super) struct Bounds {
     pub(super) traits: Vec<Node>,
     /// One that says nothing, since every type has it.
     of_every: Option<String>,
+    /// Whether `Any` is among them.
+    is_any: bool,
     /// It is what a value is turned into, `Into<i64>`, and not what the value is.
     pub(super) converts: bool,
     /// Whether it is an iterator, whose values are taken one after the other.
@@ -472,7 +474,7 @@ pub(super) fn as_text(function: &mut Node, name: &str) {
     hands_on(&mut body, &out);
     let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
     let empty = Node::new(Kind::Str, "", vec![]).at(span);
-    let mut body = written(body, &out, true);
+    let mut body = written(body, Some(&out), true);
     let asked = format!("{out}_asked");
     let mut stmts = Vec::with_capacity(body.kids.len() + 3);
     if asks_for(&mut body, &out, &asked) {
@@ -575,9 +577,9 @@ fn asks_for(n: &mut Node, out: &str, asked: &str) -> bool {
     asks
 }
 
-/// The block without the `Ok(())` it gives, and with the text in every `return`. `is_last`
-/// is whether the function is over after it.
-fn written(mut block: Node, out: &str, is_last: bool) -> Node {
+/// The block without the `Ok(())` it gives, and with the text in every `return`, if there is one
+/// to give. `is_last` is whether the function is over after it.
+fn written(mut block: Node, out: Option<&str>, is_last: bool) -> Node {
     let count = block.kids.len();
     let mut stmts = Vec::with_capacity(count);
     for (i, s) in mem::take(&mut block.kids).into_iter().enumerate() {
@@ -585,8 +587,8 @@ fn written(mut block: Node, out: &str, is_last: bool) -> Node {
             Kind::Return => {
                 let span = s.span;
                 stmts.extend(s.kids.into_iter().filter_map(|v| done(v, out)));
-                let text = Node::new(Kind::Var, out, vec![]).at(span);
-                stmts.push(Node::new(Kind::Return, "", vec![text]).at(span));
+                let text = out.map(|out| Node::new(Kind::Var, out, vec![]).at(span));
+                stmts.push(Node::new(Kind::Return, "", text.into_iter().collect()).at(span));
             }
             _ if is_last && i + 1 == count => stmts.extend(done(s, out)),
             _ => stmts.push(inside(s, out, false)),
@@ -597,7 +599,7 @@ fn written(mut block: Node, out: &str, is_last: bool) -> Node {
 }
 
 /// A statement with its blocks changed.
-fn inside(mut s: Node, out: &str, is_last: bool) -> Node {
+fn inside(mut s: Node, out: Option<&str>, is_last: bool) -> Node {
     let kind = s.kind;
     s.kids = mem::take(&mut s.kids)
         .into_iter()
@@ -615,7 +617,7 @@ fn inside(mut s: Node, out: &str, is_last: bool) -> Node {
 }
 
 /// What a value of the type `fmt::Result` does, if it does anything.
-fn done(v: Node, out: &str) -> Option<Node> {
+fn done(v: Node, out: Option<&str>) -> Option<Node> {
     let span = v.span;
     match v.kind {
         Kind::Call if v.val == "ok" => None,
@@ -632,6 +634,38 @@ fn done(v: Node, out: &str) -> Option<Node> {
         _ if is_value(&v) => Some(Node::new(Kind::ExprStmt, "", vec![v]).at(span)),
         _ => Some(inside(v, out, false)),
     }
+}
+
+/// A lambda that does nothing but write, whatever way it takes, as one that gives nothing:
+/// `|x| write!(f, "{x}")` or `|x| { if x > 0 { write!(f, "+")?; } Ok(()) }`; and whether it is one.
+/// What is written to ends the program itself when that fails.
+pub(super) fn only_writes(mut lambda: Node) -> (Node, bool) {
+    fn returned<'n>(n: &'n Node, found: &mut Vec<&'n Node>) {
+        match n.kind {
+            Kind::Lambda => {}
+            Kind::Return => found.extend(n.kids.first()),
+            _ => n.kids.iter().for_each(|k| returned(k, found)),
+        }
+    }
+    if lambda.kind != Kind::Lambda {
+        return (lambda, false);
+    }
+    let mut found = Vec::new();
+    if let Some(body) = lambda.kids.last() {
+        crate::ast::ends_of(body, &mut found);
+        returned(body, &mut found);
+    }
+    let is_nothing = |v: &Node| v.kind == Kind::Var && v.val == crate::ast::NOTHING;
+    let is_done =
+        |v: &&Node| v.kind == Kind::Call && v.val == "ok" && v.kids.iter().all(is_nothing);
+    let writes = found.iter().any(|v| super::habits::writes(v));
+    if !writes || !found.iter().all(|v| is_done(v) || super::habits::writes(v)) {
+        return (lambda, false);
+    }
+    if let Some(body) = lambda.kids.pop() {
+        lambda.kids.push(written(body, None, true));
+    }
+    (lambda, true)
 }
 
 /// Type parameters without what they have to have, which says nothing in a type.
@@ -931,7 +965,17 @@ impl Parser {
         let generics = self.generics()?.map(without_bounds);
         let from = self.last_end;
         let above = match self.eat(&T::Colon)? {
-            true => self.bounds()?.traits,
+            true => {
+                let bounds = self.bounds()?;
+                let mut above = bounds.traits;
+                if bounds.is_any {
+                    let any =
+                        Node::new(Kind::Type, "Any", vec![]).at(self.span(from, self.last_end));
+                    any.ty.set(ANY);
+                    above.push(any);
+                }
+                above
+            }
             false => Vec::new(),
         };
         let above = Node::new(Kind::Bounds, "", above).at(self.span(from, self.last_end));
@@ -1019,6 +1063,7 @@ impl Parser {
         }
         let written = bounds.traits.iter().find_map(|t| t.ty.get());
         let every = bounds.of_every.clone();
+        let is_any = bounds.is_any;
         let own = bounds.own();
         if let (true, Some(params)) = (is_impl, &mut self.anonymous) {
             // `x: impl Shape` is `x: T` of a function with a type parameter `T: Shape`.
@@ -1039,14 +1084,12 @@ impl Parser {
             }
         }
         match (own.as_slice(), written) {
+            ([], _) if is_any => Ok(ANY),
             ([one], _) => Ok(one.ty.get().unwrap_or(DEBUG)),
             ([], Some(shown)) => Ok(shown),
             ([], None) => {
                 let name = every.unwrap_or_default();
-                let msg = match name.as_str() {
-                    "Any" => "what type a value has cannot be asked later, so there is no `dyn Any`; an `enum` holds one of several types, and `match` tells which".to_string(),
-                    _ => format!("`{name}` says nothing here, since every type has it; an `enum` holds a value of one of several types, and `<T>` after the name of a function takes any"),
-                };
+                let msg = format!("`{name}` says nothing here, since every type has it; an `enum` holds a value of one of several types, and `<T>` after the name of a function takes any");
                 self.err("E0005", msg)
             }
             (several, _) => {
@@ -1200,6 +1243,7 @@ impl Parser {
             // What a trait that builds on it can count on.
             "Error" => vec![DISPLAY, DEBUG],
             _ if EVERY_TYPE.contains(&name) || path.contains("::") => {
+                found.is_any |= name == "Any";
                 found.of_every = Some(name.to_string());
                 vec![]
             }

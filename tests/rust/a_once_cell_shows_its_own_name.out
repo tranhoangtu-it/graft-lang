@@ -1,0 +1,4 @@
+OnceCell(<uninit>)
+Ok(()) Err("second")
+OnceCell("first")
+S { a: OnceCell(<uninit>), b: OnceLock(4) }

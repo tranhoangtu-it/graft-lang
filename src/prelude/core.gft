@@ -92,6 +92,12 @@ enum PhantomData<T> {
     PhantomData,
 }
 
+// Whether a loop goes on, and with what, or stops, and with what: `ControlFlow` of Rust.
+enum ControlFlow<B, C> {
+    Continue(C),
+    Break(B),
+}
+
 // The heap of Rust, from which the greatest value comes out first.
 struct BinaryHeap<T> {
     items: heap<Reverse<T>>,
@@ -251,8 +257,35 @@ fn exchange<T>(a: &mut T, b: &mut T) {
     __put_value(__at(b), x);
 }
 
+fn TryLockError::to_string<G>(e: &TryLockError<G>) -> string {
+    match e {
+        TryLockError::Poisoned(_) => "poisoned lock: another task failed inside",
+        TryLockError::WouldBlock => "try_lock failed because the operation would block",
+    }
+}
+
+// What `NAME.with(f)` is for a value that `thread_local!` declares.
+fn with_local<T, R>(x: &T, f: fn(&T) -> R) -> R {
+    f(x)
+}
+
+fn with_borrow<T, R>(x: &refcell<T>, f: fn(&T) -> R) -> R {
+    let held = x.borrow();
+    f(&*held)
+}
+
+fn with_borrow_mut<T, R>(x: &refcell<T>, f: fn(&mut T) -> R) -> R {
+    let mut held = x.borrow_mut();
+    f(&mut *held)
+}
+
 // The value is over here.
 fn drop<T>(x: T) {}
+
+// The value is over, and nothing that it does at its end is done.
+fn forget<T>(x: T) {
+    __forget(x);
+}
 
 // Values that come one by one, see `iter.gft`.
 struct iter<T> {

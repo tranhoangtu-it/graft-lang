@@ -16,6 +16,8 @@ pub(crate) const SELF: &str = "Self";
 /// with `{:?}`. Every type has them.
 pub(crate) const DISPLAY: Ty = Ty::Dyn("Display", &[]);
 pub(crate) const DEBUG: Ty = Ty::Dyn("Debug", &[]);
+/// What every value has as well, and by which it can be asked for its type.
+pub(crate) const ANY: Ty = Ty::Dyn("Any", &[]);
 /// What a type parameter has that stands for one of the types of numbers.
 pub(crate) const NUMERIC: Ty = Ty::Dyn("number", &[]);
 
@@ -396,7 +398,8 @@ impl Signatures {
             }
             let has_own = self.has_own(of, "to_string") || self.has_own(of, DEBUG_TEXT);
             let all = self.lineage(of);
-            !has_own && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
+            // One that can only be asked for its type says so.
+            !has_own && of != ANY && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
         };
         self.object_in(ty, &is_one, true)
     }

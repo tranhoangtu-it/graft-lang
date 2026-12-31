@@ -7,7 +7,16 @@ fn new<T>() -> once_lock<T> {
     let like: vec<T> = [];
     let at = __alloc(16 + __stride(like));
     __poke(at, 0);
+    __poke(at + 8, 0);
     __own(at)
+}
+
+// `OnceCell::new()`, which is the same but for the name that `{:?}` writes. The second word of
+// the block says so.
+fn new_cell<T>() -> once_lock<T> {
+    let o: once_lock<T> = once_lock::new();
+    __poke(__word(o) + 8, 1);
+    o
 }
 
 // Whether it is up to the caller to work the value out. If not, it is there.
@@ -85,7 +94,8 @@ fn __drop_once_lock<T>(o: &once_lock<T>) {
 }
 
 fn __show_once_lock<T>(out: i64, o: &once_lock<T>) -> i64 {
-    let shown = __add(out, __word("OnceLock("));
+    let is_cell = __peek(__word(o) + 8) == 1;
+    let shown = __add(out, if is_cell { __word("OnceCell(") } else { __word("OnceLock(") });
     let shown = match o.get() {
         some(value) => __show(shown, *value),
         none => __add(shown, __word("<uninit>")),
@@ -107,4 +117,21 @@ fn __make_static<T>(slot: i64, make: fn() -> T) -> i64 {
         __end_once(slot, at);
     }
     __peek(slot)
+}
+
+fn default<T>() -> once_lock<T> {
+    once_lock::new()
+}
+
+// `Once` of Rust, whose value says nothing.
+fn call_once(o: &once_lock<unit>, f: fn()) {
+    let at = __word(o);
+    if __look(at) != 3 && __begin_once(at) {
+        f();
+        __end_once(at, 3);
+    }
+}
+
+fn is_completed(o: &once_lock<unit>) -> bool {
+    __look(__word(o)) == 3
 }

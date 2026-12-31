@@ -498,6 +498,8 @@ impl<'s> Checker<'s> {
             let has_own = |t: Ty| match t {
                 // Any error, of which only the texts are there.
                 ERROR => true,
+                // It is padded as a text is.
+                Ty::Named("std::Ipv4Addr", _) => false,
                 Ty::Named(name, _) => {
                     !BUILTIN_TYPES.contains(&name)
                         && self.sigs.function(&format!("{name}::to_string")).is_some()
@@ -621,7 +623,7 @@ impl<'s> Checker<'s> {
             // The word a value of one word is, whatever its type; where a value that
             // was borrowed to be changed lies; the bytes from one element of a list
             // to the next.
-            "__word" | "__at" | "__stride" | "__hash" | "__kind_shown" => {
+            "__word" | "__at" | "__stride" | "__type_id" | "__hash" | "__kind_shown" => {
                 self.lend(n, 0, None, cx);
                 Ty::I64
             }
