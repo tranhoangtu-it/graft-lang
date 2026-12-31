@@ -166,7 +166,7 @@ impl<'n> Walk<'_, '_, 'n> {
                     if let Some(def) = sigs.type_def(name).filter(|_| seen.insert(name)) {
                         let slots = def.members.iter().flat_map(|m| &m.slots);
                         // What `T` stands for here is among the arguments.
-                        pending.extend(slots.map(|s| s.ty.subst(&def.generics, args)));
+                        pending.extend(slots.map(|s| sigs.filled(s.ty, &def.generics, args)));
                     }
                 }
                 Ty::Dyn(..) | Ty::Param(_) => {

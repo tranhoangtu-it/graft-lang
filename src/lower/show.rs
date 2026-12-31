@@ -658,7 +658,7 @@ impl<'a> Lowerer<'a> {
                 let def = types.type_def(name);
                 let generics = def.map_or(&[][..], |d| &d.generics);
                 let mut slots = def.iter().flat_map(|d| &d.members).flat_map(|m| &m.slots);
-                slots.any(|s| look(types, s.ty.subst(generics, args), seen))
+                slots.any(|s| look(types, types.filled(s.ty, generics, args), seen))
             };
             ty == Ty::F32
                 || match ty {

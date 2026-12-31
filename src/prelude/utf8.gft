@@ -121,6 +121,12 @@ fn write_formatted(to: &mut string, text: &string) -> result<unit, FmtError> {
     ok()
 }
 
+// `f.write_char(c.into())`: the parameter says what `into` makes.
+fn write_formatted_char(to: &mut string, c: char) -> result<unit, FmtError> {
+    to.push(c);
+    ok()
+}
+
 fn write_formatted_line(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     to.push('\n');

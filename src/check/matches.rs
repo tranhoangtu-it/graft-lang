@@ -872,7 +872,7 @@ impl<'s> Checker<'s> {
         for (at, b) in p.kids.iter().enumerate().filter(|(_, k)| !ast::is_rest(k)) {
             let place = (placed.iter().flatten()).find(|(_, own)| std::ptr::eq(*own, b));
             let slot = place.and_then(|(i, _)| member.slots.get(*i));
-            let ty = slot.map(|s| cx.resolve(s.ty.subst(&def.generics, args)));
+            let ty = slot.map(|s| cx.resolve(self.sigs.filled(s.ty, &def.generics, args)));
             cx.path.push((Kind::Pattern, at));
             self.inner_pattern(b, ty, subject, cx);
             cx.path.pop();

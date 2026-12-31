@@ -95,7 +95,7 @@ impl<'s> Checker<'s> {
         let slots: Vec<Ty> = member
             .slots
             .iter()
-            .map(|s| s.ty.subst(&def.generics, &args))
+            .map(|s| self.sigs.filled(s.ty, &def.generics, &args))
             .collect();
         // `ok()` holds nothing, which is what `unit` is.
         if n.kids.is_empty()

@@ -242,6 +242,11 @@ fn read_as(name: &str) -> Option<Ty> {
     whole(name).or_else(|| Ty::parse(name).filter(|t| t.is_scalar()))
 }
 
+/// Whether only the place of a value says what it becomes.
+pub(super) fn is_into(n: &Node) -> bool {
+    n.kind == Kind::Call && n.val == ".into"
+}
+
 /// The type of whole numbers with this name in Rust.
 pub(super) fn whole(name: &str) -> Option<Ty> {
     match name {
@@ -949,7 +954,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // What a function for `Display` writes with.
         "write_str" if count == 2 => call(".write_text", args),
         "pad" if count == 2 => call(".pad_text", args),
-        "write_char" if count == 2 && args[1].kind == Kind::Char => call(".push", args),
+        "write_char" if count == 2 && (args[1].kind == Kind::Char || is_into(&args[1])) => {
+            call(".push", args)
+        }
         "write_char" if count == 2 => {
             let text = call("to_string", vec![args.remove(1)]);
             args.push(text);
@@ -1455,8 +1462,8 @@ pub(super) fn writes(n: &Node) -> bool {
         };
         return ends.iter().any(value);
     }
-    let is_added = n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char;
-    if n.kind == Kind::Call && is_added {
+    let is_added = |c: &Node| c.kind == Kind::Char || is_into(c);
+    if n.kind == Kind::Call && n.val == ".push" && n.kids.len() == 2 && is_added(&n.kids[1]) {
         return true;
     }
     n.kind == Kind::Call

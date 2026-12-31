@@ -681,7 +681,6 @@ fn a_type_that_is_not_known_is_not_asked_for() {
     let show = "use std::any::Any;\nfn show(v: &dyn Any) -> bool { v.is::<i32>() }\n";
     let main = |body: &str| format!("{show}fn main() {{ {body} }}\n");
     let of_trait = "use std::any::Any;\ntrait S { fn as_any(&self) -> &dyn Any; }\nstruct A { inner: i32 }\nimpl S for A { fn as_any(&self) -> &dyn Any { &self.inner } }\nfn main() {}\n";
-    let of_error = "fn main() { let e: Box<dyn std::error::Error> = \"a\".into(); println!(\"{}\", e.downcast_ref::<std::num::ParseIntError>().is_some()); }\n";
     let of_thread = "use std::cell::Cell;\nthread_local! { static A: Cell<i32> = Cell::new(0); }\nfn main() { std::thread::spawn(|| A.with(|a| a.set(1))).join().unwrap(); }\n";
     let cases = [
         (main("println!(\"{}\", show(&\"a\"));"), "E0210"),
@@ -694,7 +693,6 @@ fn a_type_that_is_not_known_is_not_asked_for() {
             "E0005",
         ),
         (of_trait.to_string(), "E0005"),
-        (of_error.to_string(), "E0210"),
         (of_thread.to_string(), "E0408"),
     ];
     for (src, code) in cases {

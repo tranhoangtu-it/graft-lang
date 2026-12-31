@@ -45,7 +45,7 @@ impl Checker<'_> {
                 let def = self.sigs.type_def(name).filter(|_| is_own);
                 for slot in def.iter().flat_map(|d| &d.members).flat_map(|m| &m.slots) {
                     let generics = def.map_or(&[][..], |d| &d.generics);
-                    self.types_inside(slot.ty.subst(generics, args), parts);
+                    self.types_inside(self.sigs.filled(slot.ty, generics, args), parts);
                 }
             }
             _ => {}

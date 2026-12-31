@@ -156,7 +156,7 @@ impl<'a> Layouts<'a> {
             }
             let mut parts = Vec::with_capacity(m.slots.len());
             for s in &m.slots {
-                let ty = s.ty.subst(&def.generics, args);
+                let ty = self.sigs.filled(s.ty, &def.generics, args);
                 let words = if s.indirect {
                     owners.push(at);
                     1

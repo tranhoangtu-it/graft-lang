@@ -286,7 +286,7 @@ pub(super) fn can_be_made(sigs: &Signatures, name: &str) -> bool {
         let mut slots_made = |m: &Member| {
             m.slots
                 .iter()
-                .all(|s| made(sigs, s.ty.subst(&def.generics, args), way, known))
+                .all(|s| made(sigs, sigs.filled(s.ty, &def.generics, args), way, known))
         };
         let is_made = if def.is_enum {
             def.members.is_empty() || def.members.iter().any(&mut slots_made)

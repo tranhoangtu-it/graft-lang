@@ -566,7 +566,9 @@ impl<'s> Checker<'s> {
                 ty = cx.resolve(inner);
             }
             if let (Some((def, at)), Ty::Named(_, args)) = (self.sigs.numbered(ty, field), ty) {
-                ty = def.members[0].slots[at].ty.subst(&def.generics, args);
+                ty = self
+                    .sigs
+                    .filled(def.members[0].slots[at].ty, &def.generics, args);
                 prefix.push('.');
                 prefix.push_str(field);
                 continue;
@@ -615,7 +617,9 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0512", n, msg, fix);
                 return None;
             };
-            ty = def.members[at].slots[0].ty.subst(&def.generics, args);
+            ty = self
+                .sigs
+                .filled(def.members[at].slots[0].ty, &def.generics, args);
             prefix.push('.');
             prefix.push_str(field);
         }

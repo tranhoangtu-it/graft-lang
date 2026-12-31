@@ -1162,13 +1162,41 @@ impl<'s> Checker<'s> {
             return None;
         }
         if callee.full == "std::string::push" {
-            // A number is a byte, and a character is all bytes it takes.
+            // A number is a byte, and a character is all bytes it takes. What `into` makes here
+            // is a character in Rust, of a byte as well.
             let added = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;
+            let is_made = n.kids[1].kind == Kind::Call && n.kids[1].val == ".into";
+            let is_char = is_made || cx.resolve(added.ty) == Ty::Char;
             let full = "std::string::push_char";
-            if let (Ty::Char, Some(sig)) = (cx.resolve(added.ty), self.sigs.function(full)) {
+            if let Some(sig) = self.sigs.function(full).filter(|_| is_char) {
                 cx.note_target(n, full, &[]);
-                self.arguments(n, &sig.params, first, &[], cx);
+                self.arguments(n, &[sig.params[0], Ty::Char], first, &[], cx);
                 return Some(sig.ret);
+            }
+        }
+        let of_any = match callee.full.as_str() {
+            "std::is_of" => Some("is"),
+            "std::downcast_ref" => Some("downcast_ref"),
+            "std::downcast" => Some("downcast"),
+            _ => None,
+        };
+        if let Some(asks) = of_any {
+            // What an error was made of is kept in a way of its own.
+            let ty = match &first {
+                Some(looked) => looked.ty,
+                None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?.ty,
+            };
+            let full = format!("std::error::{asks}");
+            let sigs: &'s Signatures = self.sigs;
+            let of_error = sigs.function(&full);
+            if let (crate::types::ERROR, Some(sig)) = (cx.resolve(ty).target(), of_error) {
+                let callee = Callee {
+                    full,
+                    sig,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
             }
         }
         if let Some(at) = pattern_at(&callee.full).filter(|at| *at < n.kids.len()) {

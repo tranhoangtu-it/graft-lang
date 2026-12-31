@@ -917,7 +917,10 @@ impl<'s> Checker<'s> {
                     .and_then(|i: usize| parts.get(i).copied()),
                 (Ty::Named(name, args), _) => self.sigs.type_def(name).and_then(|def| {
                     let member = def.members.iter().find(|m| m.name == field)?;
-                    Some(member.slots.first()?.ty.subst(&def.generics, args))
+                    Some(
+                        self.sigs
+                            .filled(member.slots.first()?.ty, &def.generics, args),
+                    )
                 }),
                 _ => None,
             };

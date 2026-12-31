@@ -1183,7 +1183,7 @@ impl Signatures {
                 def.members
                     .iter()
                     .flat_map(|m| &m.slots)
-                    .any(|s| s.indirect || self.is_owned(s.ty.subst(&def.generics, args)))
+                    .any(|s| s.indirect || self.is_owned(self.filled(s.ty, &def.generics, args)))
             }),
             _ => false,
         }
@@ -1433,7 +1433,9 @@ impl Signatures {
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 let mut slots = def.members.iter().flat_map(|m| &m.slots);
                 !def.is_enum
-                    && slots.all(|s| !s.indirect && self.has_start(s.ty.subst(&def.generics, args)))
+                    && slots.all(|s| {
+                        !s.indirect && self.has_start(self.filled(s.ty, &def.generics, args))
+                    })
             }),
             _ => false,
         }

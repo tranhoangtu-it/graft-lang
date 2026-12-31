@@ -508,7 +508,9 @@ impl<'s> Checker<'s> {
                         let msg = format!("field `{}` is given twice", init.val);
                         self.error(cx, "E0510", init, msg, None);
                     }
-                    let want = def.members[at].slots[0].ty.subst(&def.generics, &args);
+                    let want = self
+                        .sigs
+                        .filled(def.members[at].slots[0].ty, &def.generics, &args);
                     let what = match is_tuple(name) {
                         true => format!("`.{}` of the tuple", init.val),
                         false => format!("field `{}`", init.val),

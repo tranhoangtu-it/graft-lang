@@ -230,7 +230,7 @@ fn look_into(ty: Ty, sigs: &Signatures, with_own: bool, seen: &mut Vec<Ty>) -> b
                 return false;
             };
             let slots = def.members.iter().flat_map(|m| &m.slots);
-            let mut parts = slots.map(|s| s.ty.subst(&def.generics, args));
+            let mut parts = slots.map(|s| sigs.filled(s.ty, &def.generics, args));
             parts.all(|t| look(t, seen))
         }
         _ => true,

@@ -282,7 +282,7 @@ impl Evaluator<'_> {
             _ => &[],
         };
         let slots = def.members[at].slots.iter();
-        let types = slots.map(|s| Some(s.ty.subst(&def.generics, args)));
+        let types = slots.map(|s| Some(self.sigs.filled(s.ty, &def.generics, args)));
         let parts = self.all(n.kids.iter().zip(types))?;
         Ok(Value::Variant(at, parts))
     }
@@ -327,7 +327,7 @@ impl Evaluator<'_> {
             let Some(init) = n.kids.iter().find(|i| i.val == m.name) else {
                 return Err((n, format!("field `{}` is missing", m.name)));
             };
-            let ty = m.slots[0].ty.subst(&def.generics, args);
+            let ty = self.sigs.filled(m.slots[0].ty, &def.generics, args);
             fields.push(self.value(&init.kids[0], Some(ty))?);
         }
         Ok(Value::Group(fields))

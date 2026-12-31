@@ -297,7 +297,7 @@ impl Checker<'_> {
         let value = if n.kind == Kind::Ref { &n.kids[0] } else { n };
         let msg = match got {
             ERROR => {
-                "what an error was made of is not kept, so it cannot be asked for; keep the errors in an `enum`, and `match` tells which one it is"
+                "what an error was made of can be looked at, with `downcast_ref`, and not be changed; make another error, or keep the errors in an `enum`"
             }
             Ty::String if !is_own_text(value, cx) => {
                 "a `&str` and a `String` are of one type here, and in Rust it matters which one this is; make a `String` of it, `text.to_string()`, and ask for that"

@@ -234,14 +234,6 @@ impl Parser {
             let msg = "a function `drop` that takes nothing but `self` runs when a value goes away, and stands in `impl Drop for Name`; give this one another name";
             return self.err("E0009", msg.to_string());
         }
-        // `impl<'a> Sum<&'a Money> for Money` beside `impl Sum for Money`: a list says neither.
-        if matches!(of_trait, "Sum" | "Product") && operand.is_none_or(|t| t.target() == of) {
-            let own = format!("{owner}::{of_trait}");
-            if self.totals.contains(&own) {
-                items.clear();
-            }
-            self.totals.push(own);
-        }
         if of_trait.is_empty() {
             let derives = |f: &&Node| f.kind == Kind::Fn && self.derives(&owner, &f.val);
             if let Some(f) = items.iter().find(derives) {

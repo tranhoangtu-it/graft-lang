@@ -85,6 +85,9 @@ pub(super) fn gives_outcome(n: &mut Node, is_last: bool) {
                 return;
             }
             let known = match n.val.as_str() {
+                ".push" if n.kids.len() == 2 && super::habits::is_into(&n.kids[1]) => {
+                    ".write_formatted_char"
+                }
                 ".write_text" => ".write_formatted",
                 ".write_line" => ".write_formatted_line",
                 ".flush" => ".flush_all",

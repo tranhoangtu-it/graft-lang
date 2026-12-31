@@ -122,7 +122,7 @@ impl Lowerer<'_> {
                 };
                 let slots = def.members.iter().flat_map(|m| &m.slots);
                 slots
-                    .map(|s| s.ty.subst(&def.generics, args))
+                    .map(|s| self.types.filled(s.ty, &def.generics, args))
                     .any(|t| self.apart_in(t, seen))
             }
             _ => false,
